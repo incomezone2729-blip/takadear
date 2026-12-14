@@ -38,18 +38,26 @@ import {
   fetchUserAccountSnapshot,
   fetchUserAccountSubmissions,
   fetchUserActivity,
+  fetchUserRedeemClaims,
   fetchWithdrawalSettings,
   performDailyCheckin,
+  redeemPromoCode,
   submitAccountForSale,
   submitEncryptedWithdrawal,
   subscribeAccountSellSettings,
+  subscribeInviteeReferralClaim,
   subscribeReferralSettings,
+  subscribeReferrerClaims,
   subscribeUserAccount,
   subscribeUserSupportThread,
   subscribeWithdrawalSettings,
+  syncUserNetworkIp,
+  syncUserPresence,
   updateUserTheme,
   type AccountSubmissionRecord,
   type InviteeReferralStatus,
+  type RedeemClaimRecord,
+  type ReferralClaimRecord,
   type SupportThreadRecord,
   type TransactionRecord,
   type UserAccount,
@@ -138,7 +146,9 @@ export default function App() {
     ...DEFAULT_WITHDRAWAL_SETTINGS,
   });
   const [inviteeStatus, setInviteeStatus] = useState<InviteeReferralStatus | null>(null);
+  const [referrerClaims, setReferrerClaims] = useState<ReferralClaimRecord[]>([]);
   const [accountSubmissions, setAccountSubmissions] = useState<AccountSubmissionRecord[]>([]);
+  const [redeemClaims, setRedeemClaims] = useState<RedeemClaimRecord[]>([]);
   const [supportThread, setSupportThread] = useState<SupportThreadRecord | null>(null);
   const [suspendedChatOpen, setSuspendedChatOpen] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -238,7 +248,7 @@ export default function App() {
         const meta = pendingSignupMetaRef.current;
         pendingSignupMetaRef.current = {};
 
-        const [sessionRes, ensured, sellCfg, refCfg, wdCfg, subs] = await Promise.all([
+        const [sessionRes, ensured, sellCfg, refCfg, wdCfg, subs, userRedeemClaims] = await Promise.all([
           verifyServerSession().catch(() => ({
             verified: false,
             isAdmin: user.emailVerified && isAdminEmail(user.email),
@@ -251,6 +261,7 @@ export default function App() {
           fetchReferralSettings(),
           fetchWithdrawalSettings(),
           fetchUserAccountSubmissions(user.uid).catch(() => []),
+          fetchUserRedeemClaims(user.uid).catch(() => []),
         ]);
 
         const [inviteeRes, claimed] = await Promise.all([
@@ -285,6 +296,7 @@ export default function App() {
         setWithdrawalSettings(wdCfg);
         setInviteeStatus(inviteeRes.status);
         setAccountSubmissions(subs);
+        setRedeemClaims(userRedeemClaims);
         setIsAdmin(resolvedAdmin);
 
         if (resolvedAdmin && autoOpenedAdminUidRef.current !== user.uid) {
@@ -345,7 +357,9 @@ export default function App() {
         setTransactions([]);
         setWithdrawals([]);
         setAccountSubmissions([]);
+        setRedeemClaims([]);
         setInviteeStatus(null);
+        setReferrerClaims([]);
         setSupportThread(null);
         setSuspendedChatOpen(false);
         setIsAdmin(false);
@@ -384,6 +398,18 @@ export default function App() {
     const unsubWithdrawalSettings = subscribeWithdrawalSettings((settings) => {
       setWithdrawalSettings(settings);
     });
+    const unsubReferrerClaims = subscribeReferrerClaims(
+      firebaseUser.uid,
+      (claims) => {
+        setReferrerClaims(claims);
+      },
+      () => {
+        showToast('রেফারেল তালিকা লোড করতে সমস্যা হয়েছে', 'err');
+      }
+    );
+    const unsubInviteeClaim = subscribeInviteeReferralClaim(firebaseUser.uid, (status) => {
+      setInviteeStatus(status);
+    });
 
     return () => {
       unsubAccount();
@@ -391,8 +417,54 @@ export default function App() {
       unsubAccountSell();
       unsubReferralSettings();
       unsubWithdrawalSettings();
+      unsubReferrerClaims();
+      unsubInviteeClaim();
     };
   }, [firebaseUser, showToast]);
+
+  // Real-time online presence heartbeat & client IP tracking while inside the website
+  useEffect(() => {
+    if (!firebaseUser) return;
+    if (isAdminEmail(firebaseUser.email) && !firebaseUser.emailVerified) return;
+
+    const uid = firebaseUser.uid;
+    const pulseOnline = (syncIp: boolean) => {
+      void syncUserPresence(uid, true);
+      if (syncIp) {
+        void syncUserNetworkIp(uid);
+      }
+    };
+
+    pulseOnline(true);
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        pulseOnline(true);
+      }
+    }, 45_000);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        pulseOnline(true);
+      } else {
+        void syncUserPresence(uid, false);
+      }
+    };
+
+    const handlePageHide = () => {
+      void syncUserPresence(uid, false);
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', handlePageHide);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', handlePageHide);
+      void syncUserPresence(uid, false);
+    };
+  }, [firebaseUser]);
 
   const refreshAccountAndActivity = useCallback(
     async (opts?: { checkInviteeReferral?: boolean }) => {
@@ -404,7 +476,7 @@ export default function App() {
           }))
         : Promise.resolve(null);
 
-      const [freshAccount, inviteeRes, activity, sellCfg, refCfg, wdCfg, subs] =
+      const [freshAccount, inviteeRes, activity, sellCfg, refCfg, wdCfg, subs, userRedeemClaims] =
         await Promise.all([
           fetchUserAccountSnapshot(firebaseUser.uid),
           inviteePromise,
@@ -413,6 +485,7 @@ export default function App() {
           fetchReferralSettings(),
           fetchWithdrawalSettings(),
           fetchUserAccountSubmissions(firebaseUser.uid).catch(() => []),
+          fetchUserRedeemClaims(firebaseUser.uid).catch(() => []),
         ]);
       if (freshAccount) {
         setAccount(freshAccount);
@@ -432,6 +505,7 @@ export default function App() {
         }
       }
       setAccountSubmissions(subs);
+      setRedeemClaims(userRedeemClaims);
     },
     [firebaseUser, showToast]
   );
@@ -459,6 +533,7 @@ export default function App() {
         showToast('লগইন সফল হয়েছে', 'ok');
       }
     } catch (err) {
+      pendingSignupMetaRef.current = {};
       throw new Error(mapAuthErrorToBn(err));
     }
   };
@@ -520,7 +595,7 @@ export default function App() {
     setBusy(true);
     try {
       const reward = await performDailyCheckin(firebaseUser.uid, currentAccount);
-      await refreshAccountAndActivity({ checkInviteeReferral: true });
+      await refreshAccountAndActivity();
       setRewardModal({
         title: 'দৈনিক চেক-ইন সফল!',
         body: `আপনি পেয়েছেন ৳${fmtAmount(reward)} বোনাস।`,
@@ -541,9 +616,37 @@ export default function App() {
       try {
         await submitEncryptedWithdrawal(firebaseUser.uid, currentAccount, method, accountNumber, amount);
         await refreshAccountAndActivity();
-        showToast('এনক্রিপ্টেড উত্তোলনের অনুরোধ পাঠানো হয়েছে', 'ok');
+        showToast('উত্তোলনের অনুরোধ সফল হয়েছে (বর্তমানে পেন্ডিং/প্রসেসিং অবস্থায় আছে)', 'ok');
       } finally {
         walletActionLockRef.current = false;
+      }
+    },
+    [firebaseUser, refreshAccountAndActivity, showToast]
+  );
+
+  const handleRedeemCode = useCallback(
+    async (rawCode: string): Promise<{ code: string; amount: number }> => {
+      const currentAccount = accountRef.current;
+      if (!firebaseUser || !currentAccount) {
+        throw new Error('অ্যাকাউন্ট তথ্য লোড হয়নি');
+      }
+      if (walletActionLockRef.current) {
+        throw new Error('অন্য একটি লেনদেন চলছে, একটু অপেক্ষা করুন');
+      }
+      walletActionLockRef.current = true;
+      setBusy(true);
+      try {
+        const res = await redeemPromoCode(firebaseUser.uid, currentAccount, rawCode);
+        await refreshAccountAndActivity();
+        setRewardModal({
+          title: 'রিডিম কোড সফল!',
+          body: `${res.code} কোড থেকে আপনার ওয়ালেটে +৳${fmtAmount(res.amount)} যোগ হয়েছে।`,
+        });
+        showToast(`রিডিম কোড সফল! +৳${fmtAmount(res.amount)} যোগ হয়েছে`, 'ok');
+        return res;
+      } finally {
+        walletActionLockRef.current = false;
+        setBusy(false);
       }
     },
     [firebaseUser, refreshAccountAndActivity, showToast]
@@ -559,6 +662,9 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    if (firebaseUser) {
+      await syncUserPresence(firebaseUser.uid, false).catch(() => {});
+    }
     setShowAdmin(false);
     setPage('home');
     await signOut(auth);
@@ -923,9 +1029,11 @@ export default function App() {
               account={account}
               transactions={transactions}
               sellSettings={accountSellSettings}
+              redeemClaims={redeemClaims}
               busy={busy}
               onNavigate={setPage}
               onCheckin={handleCheckin}
+              onRedeemCode={handleRedeemCode}
             />
           )}
           {page === 'gmail-task' && (
@@ -957,6 +1065,7 @@ export default function App() {
               account={account}
               sellSettings={accountSellSettings}
               referralSettings={referralSettings}
+              referrerClaims={referrerClaims}
               submissions={accountSubmissions}
               onSubmitAccountSale={handleSubmitAccountSale}
               onToast={showToast}
@@ -966,8 +1075,10 @@ export default function App() {
             <WalletView
               account={account}
               withdrawals={withdrawals}
+              referrerClaims={referrerClaims}
               withdrawalSettings={withdrawalSettings}
               onSubmitWithdrawal={handleSubmitWithdrawal}
+              onGoReferral={() => setPage('profile')}
               onToast={showToast}
             />
           )}
@@ -1020,6 +1131,7 @@ export default function App() {
               theme={theme}
               referralSettings={referralSettings}
               inviteeStatus={inviteeStatus}
+              referrerClaims={referrerClaims}
               onToggleTheme={handleToggleTheme}
               onOpenAdmin={isAdmin ? () => setShowAdmin(true) : undefined}
               onLogout={handleLogout}

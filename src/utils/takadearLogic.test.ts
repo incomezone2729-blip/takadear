@@ -16,6 +16,7 @@ import {
   DEFAULT_REFERRAL_SETTINGS,
   DEFAULT_WITHDRAWAL_SETTINGS,
   deriveDisplayName,
+  evaluateReferralTaskProgress,
   extractUserIdFromRefCode,
   filterAccountSubmissionsByPlatform,
   filterAccountSubmissionsByStatus,
@@ -28,17 +29,27 @@ import {
   FRIEND_REFERRAL_BONUS,
   fromPaisa,
   generateEasyPassword,
+  generateRandomRedeemCode,
   generateRandomTkdRefCode,
   generateRefCode,
   getActiveStreakDisplay,
+  getReferralDisplayStatus,
+  getSuccessfulReferralCount,
+  hasRequiredReferralsForWithdrawal,
   isAdminEmail,
   isPasswordResetReturnPath,
+  isReferralApprovedTaskQualified,
   isReferralQualified,
   isTkdRefCode,
+  isUserActiveOnline,
+  isValidRedeemCodeFormat,
   maskAccountIdentifier,
   maskEmail,
   maskPhoneNumber,
+  mergeDistinctLoginIp,
+  MIN_WITHDRAW_REFERRALS,
   normalizeDailyCounters,
+  normalizeRedeemCodeInput,
   normalizeReferralDomain,
   parseAuthActionFromUrl,
   parseReferralEntryFromUrl,
@@ -57,6 +68,7 @@ import {
   validateBangladeshMobile,
   validateConfirmPassword,
   validateEmail,
+  validateRedeemCodeConfig,
   validateReferralSettings,
   validateSupportMessageText,
   validateTaskSellSettings,
@@ -302,6 +314,24 @@ test('AES-256-GCM encryption roundtrip and tamper rejection', () => {
 
   const tampered = encrypted.packed.slice(0, -4) + 'AAAA';
   assert.throws(() => decryptSensitiveData(tampered));
+
+  // Cross-key compatibility: payload encrypted with fallback key still decrypts when ENCRYPTION_SECRET differs
+  const prevEncSecret = process.env.ENCRYPTION_SECRET;
+  const prevSignSecret = process.env.API_SIGNING_SECRET;
+  try {
+    delete process.env.ENCRYPTION_SECRET;
+    delete process.env.API_SIGNING_SECRET;
+    const encryptedWithFallback = encryptSensitiveData('incomezone.test@gmail.com');
+
+    process.env.ENCRYPTION_SECRET = 'render-generated-rotation-secret-123';
+    process.env.API_SIGNING_SECRET = 'render-generated-signing-secret-456';
+    assert.equal(decryptSensitiveData(encryptedWithFallback.packed), 'incomezone.test@gmail.com');
+  } finally {
+    if (prevEncSecret === undefined) delete process.env.ENCRYPTION_SECRET;
+    else process.env.ENCRYPTION_SECRET = prevEncSecret;
+    if (prevSignSecret === undefined) delete process.env.API_SIGNING_SECRET;
+    else process.env.API_SIGNING_SECRET = prevSignSecret;
+  }
 });
 
 test('HMAC-SHA256 transaction receipt signing and verification', () => {
@@ -517,14 +547,27 @@ test('Wallet balance arithmetic remains exact without floating-point glitches', 
   assert.equal(Object.is(roundMoney(-0), -0), false);
 });
 
-test('Referral bonus configuration, condition validation, and qualification counters', () => {
+test('Referral bonus configuration, condition validation, and approved-task qualification', () => {
   assert.equal(REFERRAL_BONUS, 2);
   assert.equal(FRIEND_REFERRAL_BONUS, 1);
   assert.equal(REFERRAL_MIN_TASKS, 1);
   assert.equal(validateReferralSettings(DEFAULT_REFERRAL_SETTINGS), null);
+  assert.equal(
+    validateReferralSettings({
+      ...DEFAULT_REFERRAL_SETTINGS,
+      referrerBonus: 15,
+      friendBonus: 5,
+      minTasks: 3,
+    }),
+    null
+  );
 
   assert.notEqual(
     validateReferralSettings({ ...DEFAULT_REFERRAL_SETTINGS, referrerBonus: 0.2 }),
+    null
+  );
+  assert.notEqual(
+    validateReferralSettings({ ...DEFAULT_REFERRAL_SETTINGS, referrerBonus: 501 }),
     null
   );
   assert.notEqual(
@@ -532,7 +575,11 @@ test('Referral bonus configuration, condition validation, and qualification coun
     null
   );
   assert.notEqual(
-    validateReferralSettings({ ...DEFAULT_REFERRAL_SETTINGS, minTasks: 15 }),
+    validateReferralSettings({ ...DEFAULT_REFERRAL_SETTINGS, minTasks: 0 }),
+    null
+  );
+  assert.notEqual(
+    validateReferralSettings({ ...DEFAULT_REFERRAL_SETTINGS, minTasks: 55 }),
     null
   );
 
@@ -542,6 +589,38 @@ test('Referral bonus configuration, condition validation, and qualification coun
   assert.equal(isReferralQualified(0, 1), false);
   assert.equal(isReferralQualified(1, 1), true);
   assert.equal(isReferralQualified(0, 0), true);
+
+  assert.equal(isReferralApprovedTaskQualified(0, 1), false);
+  assert.equal(isReferralApprovedTaskQualified(1, 2), false);
+  assert.equal(isReferralApprovedTaskQualified(2, 2), true);
+  assert.deepEqual(evaluateReferralTaskProgress(0, 3), {
+    nextCount: 1,
+    requiredTasks: 3,
+    justQualified: false,
+  });
+  assert.deepEqual(evaluateReferralTaskProgress(2, 3), {
+    nextCount: 3,
+    requiredTasks: 3,
+    justQualified: true,
+  });
+  assert.equal(getReferralDisplayStatus({ qualified: false, status: 'pending' }), 'পেন্ডিং');
+  assert.equal(getReferralDisplayStatus({ qualified: true, status: 'pending' }), 'এক্টিভ');
+  assert.equal(getReferralDisplayStatus({ qualified: true, status: 'claimed' }), 'এক্টিভ');
+
+  assert.equal(MIN_WITHDRAW_REFERRALS, 5);
+  assert.equal(getSuccessfulReferralCount(2), 2);
+  assert.equal(
+    getSuccessfulReferralCount(1, [
+      { displayStatus: 'এক্টিভ' },
+      { displayStatus: 'পেন্ডিং' },
+      { displayStatus: 'এক্টিভ' },
+      { displayStatus: 'এক্টিভ' },
+    ]),
+    3
+  );
+  assert.equal(hasRequiredReferralsForWithdrawal(4), false);
+  assert.equal(hasRequiredReferralsForWithdrawal(5), true);
+  assert.equal(hasRequiredReferralsForWithdrawal(7), true);
 });
 
 test('Legacy user schema analyzer detects extra legacy fields, missing counters, and role normalization', () => {
@@ -679,6 +758,9 @@ test('formatAppErrorMessage translates JSON Firestore, network, and token errors
 
   assert.ok(formatAppErrorMessage(new Error('Token expired'), fallback).includes('সেশন মেয়াদোত্তীর্ণ'));
   assert.ok(formatAppErrorMessage(new Error('Failed to fetch'), fallback).includes('সার্ভার সংযোগ ব্যর্থ'));
+  assert.ok(
+    formatAppErrorMessage(new Error('Failed to decrypt or authenticate the payload'), fallback).includes('ডিক্রিপ্ট')
+  );
   assert.equal(formatAppErrorMessage(new Error('আজকের লিমিট শেষ!'), fallback), 'আজকের লিমিট শেষ!');
 });
 
@@ -738,5 +820,81 @@ test('Firebase JWT claim validation and Google HTTP Date clock-skew calibration'
     /Invalid token subject/
   );
 });
+
+test('Presence active window, login IP deduplication, and promo redeem code validation', () => {
+  const now = 1_700_000_100_000;
+  assert.equal(isUserActiveOnline(true, now - 30_000, now), true);
+  assert.equal(isUserActiveOnline(true, now - 90_000, now), true);
+  assert.equal(isUserActiveOnline(true, now - 91_000, now), false);
+  assert.equal(isUserActiveOnline(false, now - 1_000, now), false);
+  assert.equal(isUserActiveOnline(true, null, now), false);
+
+  assert.deepEqual(mergeDistinctLoginIp(undefined, '103.10.20.1'), ['103.10.20.1']);
+  assert.deepEqual(
+    mergeDistinctLoginIp(['103.10.20.1', '103.10.20.2'], '103.10.20.1'),
+    ['103.10.20.2', '103.10.20.1']
+  );
+  assert.deepEqual(mergeDistinctLoginIp(['103.10.20.1'], 'unknown'), ['103.10.20.1']);
+
+  assert.equal(normalizeRedeemCodeInput('  tkd - eid50 '), 'TKD-EID50');
+  assert.equal(isValidRedeemCodeFormat('TKD-EID50'), true);
+  assert.equal(isValidRedeemCodeFormat('AB'), false);
+  assert.equal(isValidRedeemCodeFormat('BAD CODE!'), false);
+
+  const generatedCode = generateRandomRedeemCode();
+  assert.match(generatedCode, /^TKD-[A-Z0-9]{6}$/);
+
+  assert.equal(
+    validateRedeemCodeConfig({ code: 'TKD-EID50', amount: 25, maxUses: 100, note: 'Eid bonus' }),
+    null
+  );
+  assert.notEqual(
+    validateRedeemCodeConfig({ code: 'X', amount: 25, maxUses: 100 }),
+    null
+  );
+  assert.notEqual(
+    validateRedeemCodeConfig({ code: 'TKD-EID50', amount: 0, maxUses: 100 }),
+    null
+  );
+  assert.notEqual(
+    validateRedeemCodeConfig({ code: 'TKD-EID50', amount: 10, maxUses: 0 }),
+    null
+  );
+
+  // Presence & lastRedeemCode fields must NOT be stripped by legacy schema analyzer
+  const userWithPresence = {
+    uid: '6CMVTWvMxrNybyqG7PeBoQG7bNz2',
+    name: 'Active User',
+    refCode: 'TKD4821',
+    referredBy: null,
+    balance: 20,
+    totalEarned: 20,
+    referrals: 0,
+    refEarned: 0,
+    streakCount: 1,
+    streakLast: '2026-12-13',
+    dailyDate: '2026-12-13',
+    dailySpins: 0,
+    dailyAds: 0,
+    dailyTodayEarn: 10,
+    dailyTasks: {},
+    theme: 'dark',
+    role: 'user',
+    isOnline: true,
+    lastActiveAt: { seconds: 1700000100, nanoseconds: 0 },
+    lastRedeemCode: 'TKD-EID50',
+    createdAt: { seconds: 1700000000, nanoseconds: 0 },
+    updatedAt: { seconds: 1700000100, nanoseconds: 0 },
+  };
+  const plan = analyzeLegacyUserAccount(
+    userWithPresence,
+    '6CMVTWvMxrNybyqG7PeBoQG7bNz2',
+    'active.user@gmail.com',
+    '2026-12-13'
+  );
+  assert.equal(plan.needsRepair, false);
+  assert.deepEqual(plan.keysToDelete, []);
+});
+
 
 

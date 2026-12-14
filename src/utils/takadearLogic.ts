@@ -3,6 +3,7 @@ export const REFERRAL_BONUS = 2;
 export const FRIEND_REFERRAL_BONUS = 1;
 export const REFERRAL_MIN_TASKS = 1;
 export const MIN_WITHDRAW = 100;
+export const MIN_WITHDRAW_REFERRALS = 5;
 export const STREAK_BONUS = [0.05, 0.1, 0.3, 0.5, 0.7, 0.9, 1] as const;
 
 export const ADMIN_EMAILS = ['incomezone2729@gmail.com'] as const;
@@ -35,12 +36,14 @@ export interface ReferralSettingsConfig {
   referralDomain?: string;
 }
 
+export type ReferralDisplayStatus = 'পেন্ডিং' | 'এক্টিভ';
+
 export const DEFAULT_REFERRAL_SETTINGS: ReferralSettingsConfig = {
   referrerBonus: REFERRAL_BONUS,
   friendBonus: FRIEND_REFERRAL_BONUS,
   minTasks: REFERRAL_MIN_TASKS,
   conditionNote:
-    'বন্ধুকে রেজিস্ট্রেশনের সময় আপনার রেফারেল কোড ব্যবহার করে ন্যূনতম দৈনিক চেক-ইন বা কাজ সম্পন্ন করতে হবে।',
+    'বন্ধুকে আপনার রেফার লিংক বা কোড দিয়ে অ্যাকাউন্ট খুলে অ্যাডমিনের মাধ্যমে নির্ধারিত সংখ্যক টাস্ক (জিমেইল বা ফেসবুক সেল) এপ্রুভ করাতে হবে।',
   referralDomain: '',
 };
 
@@ -180,6 +183,9 @@ export function formatAppErrorMessage(err: unknown, fallback: string): string {
     lower.includes("failed to execute 'json'")
   ) {
     return 'সার্ভার থেকে অসম্পূর্ণ উত্তর এসেছে, অনুগ্রহ করে পুনরায় চেষ্টা করুন';
+  }
+  if (lower.includes('failed to decrypt') || lower.includes('invalid encrypted payload')) {
+    return 'এনক্রিপশন কী অমিল থাকায় পুরোনো তথ্যটি ডিক্রিপ্ট করা যায়নি';
   }
   if (lower.includes('failed to fetch') || lower.includes('network') || lower.includes('offline')) {
     return 'ইন্টারনেট বা সার্ভার সংযোগ ব্যর্থ হয়েছে, আবার চেষ্টা করুন';
@@ -703,14 +709,14 @@ export function filterUsersByStatusAndQuery<
 }
 
 export function validateReferralSettings(settings: ReferralSettingsConfig): string | null {
-  if (!Number.isFinite(settings.referrerBonus) || settings.referrerBonus < 0.5 || settings.referrerBonus > 100) {
-    return 'আমন্ত্রণকারী বোনাস ০.৫০৳ থেকে ১০০৳ এর মধ্যে হতে হবে';
+  if (!Number.isFinite(settings.referrerBonus) || settings.referrerBonus < 0.5 || settings.referrerBonus > 500) {
+    return 'আমন্ত্রণকারী বোনাস ০.৫০৳ থেকে ৫০০৳ এর মধ্যে হতে হবে';
   }
-  if (!Number.isFinite(settings.friendBonus) || settings.friendBonus < 0 || settings.friendBonus > 100) {
-    return 'বন্ধু বোনাস ০৳ থেকে ১০০৳ এর মধ্যে হতে হবে';
+  if (!Number.isFinite(settings.friendBonus) || settings.friendBonus < 0 || settings.friendBonus > 500) {
+    return 'বন্ধু বোনাস ০৳ থেকে ৫০০৳ এর মধ্যে হতে হবে';
   }
-  if (!Number.isInteger(settings.minTasks) || settings.minTasks < 0 || settings.minTasks > 10) {
-    return 'ন্যূনতম শর্ত ০ থেকে ১০ এর মধ্যে পূর্ণসংখ্যা হতে হবে';
+  if (!Number.isInteger(settings.minTasks) || settings.minTasks < 1 || settings.minTasks > 50) {
+    return 'রেফার অ্যাক্টিভ হতে ন্যূনতম ১ থেকে ৫০টি এপ্রুভড টাস্ক নির্ধারণ করুন';
   }
   if ((settings.conditionNote || '').trim().length > 300) {
     return 'শর্তের বিবরণ সর্বোচ্চ ৩০০ অক্ষরের হতে পারে';
@@ -752,6 +758,51 @@ export function isReferralQualified(completedCount: number, minTasks: number): b
   return completedCount >= minTasks;
 }
 
+export function isReferralApprovedTaskQualified(approvedTasksCount: number, minTasks: number): boolean {
+  const required = Math.max(1, Math.trunc(Number(minTasks || 1)));
+  const completed = Math.max(0, Math.trunc(Number(approvedTasksCount || 0)));
+  return completed >= required;
+}
+
+export function evaluateReferralTaskProgress(
+  currentApprovedCount: number,
+  minTasks: number
+): { nextCount: number; requiredTasks: number; justQualified: boolean } {
+  const nextCount = Math.max(0, Math.trunc(Number(currentApprovedCount || 0))) + 1;
+  const requiredTasks = Math.max(1, Math.trunc(Number(minTasks || 1)));
+  return {
+    nextCount,
+    requiredTasks,
+    justQualified: nextCount >= requiredTasks,
+  };
+}
+
+export function getReferralDisplayStatus(claim: {
+  qualified?: boolean;
+  status?: string;
+}): ReferralDisplayStatus {
+  return claim.qualified === true || claim.status === 'claimed' ? 'এক্টিভ' : 'পেন্ডিং';
+}
+
+export function getSuccessfulReferralCount(
+  accountReferrals: number,
+  referrerClaims?: ReadonlyArray<{ displayStatus?: string; qualified?: boolean; status?: string }>
+): number {
+  const fromAccount = Math.max(0, Math.trunc(Number(accountReferrals || 0)));
+  if (!referrerClaims || referrerClaims.length === 0) return fromAccount;
+  const activeClaims = referrerClaims.filter(
+    (c) => c.displayStatus === 'এক্টিভ' || c.qualified === true || c.status === 'claimed'
+  ).length;
+  return Math.max(fromAccount, activeClaims);
+}
+
+export function hasRequiredReferralsForWithdrawal(
+  successfulReferrals: number,
+  requiredReferrals: number = MIN_WITHDRAW_REFERRALS
+): boolean {
+  return Math.max(0, Math.trunc(Number(successfulReferrals || 0))) >= requiredReferrals;
+}
+
 export const USER_ACCOUNT_REQUIRED_KEYS = [
   'uid',
   'name',
@@ -781,6 +832,9 @@ export const USER_ACCOUNT_ALLOWED_KEYS = [
   'suspendedAt',
   'lastSpinAt',
   'lastBigSpinAt',
+  'isOnline',
+  'lastActiveAt',
+  'lastRedeemCode',
 ] as const;
 
 export interface LegacyUserRepairPlan {
@@ -919,6 +973,19 @@ export function analyzeLegacyUserAccount(
   if ('lastBigSpinAt' in raw && raw.lastBigSpinAt !== null && !isTimestampLike(raw.lastBigSpinAt)) {
     patch.lastBigSpinAt = null;
   }
+  if ('isOnline' in raw && typeof raw.isOnline !== 'boolean') {
+    patch.isOnline = false;
+  }
+  if ('lastActiveAt' in raw && raw.lastActiveAt !== null && !isTimestampLike(raw.lastActiveAt)) {
+    patch.lastActiveAt = null;
+  }
+  if (
+    'lastRedeemCode' in raw &&
+    raw.lastRedeemCode !== null &&
+    (typeof raw.lastRedeemCode !== 'string' || !/^[A-Z0-9_\-]{3,32}$/.test(raw.lastRedeemCode))
+  ) {
+    patch.lastRedeemCode = null;
+  }
 
   const needsCreatedAt = !isTimestampLike(raw.createdAt);
   const needsUpdatedAt = !isTimestampLike(raw.updatedAt);
@@ -935,4 +1002,75 @@ export function analyzeLegacyUserAccount(
     needsCreatedAt,
   };
 }
+
+export const ACTIVE_ONLINE_WINDOW_MS = 90_000;
+
+export function isUserActiveOnline(
+  isOnline?: boolean | null,
+  lastActiveAtMs?: number | null,
+  nowMs: number = Date.now()
+): boolean {
+  if (isOnline === false) return false;
+  if (!lastActiveAtMs || !Number.isFinite(lastActiveAtMs)) return false;
+  return nowMs - lastActiveAtMs <= ACTIVE_ONLINE_WINDOW_MS;
+}
+
+export function mergeDistinctLoginIp(
+  existingIps: readonly string[] | undefined | null,
+  ip: string,
+  maxItems = 30
+): string[] {
+  const cleanIp = ip.trim();
+  const base = Array.isArray(existingIps)
+    ? existingIps.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    : [];
+  if (!cleanIp || cleanIp === 'unknown') {
+    return base.slice(-maxItems);
+  }
+  const deduped = base.filter((item) => item !== cleanIp);
+  deduped.push(cleanIp);
+  return deduped.slice(-maxItems);
+}
+
+export function normalizeRedeemCodeInput(raw: string): string {
+  return raw.trim().toUpperCase().replace(/\s+/g, '');
+}
+
+export function isValidRedeemCodeFormat(code: string): boolean {
+  return /^[A-Z0-9_\-]{3,32}$/.test(code);
+}
+
+export function generateRandomRedeemCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let suffix = '';
+  for (let i = 0; i < 6; i++) {
+    suffix += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return `TKD-${suffix}`;
+}
+
+export function validateRedeemCodeConfig(input: {
+  code: string;
+  amount: number;
+  maxUses: number;
+  note?: string;
+}): string | null {
+  const code = normalizeRedeemCodeInput(input.code);
+  if (!isValidRedeemCodeFormat(code)) {
+    return 'রিডিম কোড ৩-৩২ অক্ষরের ইংরেজি বড় হাতের অক্ষর, সংখ্যা, হাইফেন (-) বা আন্ডারস্কোর (_) হতে হবে';
+  }
+  const amount = Number(input.amount);
+  if (!Number.isFinite(amount) || amount < 0.05 || amount > 100000) {
+    return 'বোনাস অ্যামাউন্ট ৳০.০৫ থেকে ৳১,০০,০০০ এর মধ্যে হতে হবে';
+  }
+  const maxUses = Number(input.maxUses);
+  if (!Number.isInteger(maxUses) || maxUses < 1 || maxUses > 100000) {
+    return 'ক্লেইম লিমিট ১ থেকে ১,০০,০০০ জনের মধ্যে পূর্ণসংখ্যা হতে হবে';
+  }
+  if (input.note && input.note.trim().length > 200) {
+    return 'নোট ২০০ অক্ষরের মধ্যে হতে হবে';
+  }
+  return null;
+}
+
 

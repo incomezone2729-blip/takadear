@@ -1,13 +1,16 @@
 import React, { useState } from 'react';
-import { Lock, ShieldCheck } from 'lucide-react';
-import type { UserAccount, WithdrawalRecord } from '../services/firestoreService';
+import { AlertTriangle, Lock, ShieldCheck, Users } from 'lucide-react';
+import type { ReferralClaimRecord, UserAccount, WithdrawalRecord } from '../services/firestoreService';
 import {
   calculateWithdrawalTotal,
   DEFAULT_WITHDRAWAL_SETTINGS,
   fmtAmount,
   fmtBnReward,
   formatAppErrorMessage,
+  getSuccessfulReferralCount,
+  hasRequiredReferralsForWithdrawal,
   MIN_WITHDRAW,
+  MIN_WITHDRAW_REFERRALS,
   roundMoney,
   toBn,
   validateWithdrawal,
@@ -20,23 +23,44 @@ import { Modal } from './Modal';
 interface WalletViewProps {
   account: UserAccount;
   withdrawals: WithdrawalRecord[];
+  referrerClaims?: ReferralClaimRecord[];
   withdrawalSettings?: WithdrawalSettingsConfig;
   onSubmitWithdrawal: (method: PaymentMethod, accountNumber: string, amount: number) => Promise<void>;
+  onGoReferral?: () => void;
   onToast: (msg: string, variant?: 'default' | 'ok' | 'err' | 'gold') => void;
 }
 
 export const WalletView: React.FC<WalletViewProps> = ({
   account,
   withdrawals,
+  referrerClaims = [],
   withdrawalSettings = DEFAULT_WITHDRAWAL_SETTINGS,
   onSubmitWithdrawal,
+  onGoReferral,
   onToast,
 }) => {
   const method: PaymentMethod = 'bKash';
   const [accountNumber, setAccountNumber] = useState('');
   const [amountInput, setAmountInput] = useState('');
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [referralGateOpen, setReferralGateOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  const successfulReferrals = getSuccessfulReferralCount(account.referrals, referrerClaims);
+  const missingReferrals = Math.max(0, MIN_WITHDRAW_REFERRALS - successfulReferrals);
+  const referralRequirementMet = hasRequiredReferralsForWithdrawal(successfulReferrals);
+  const referralProgressWidthClass =
+    successfulReferrals >= MIN_WITHDRAW_REFERRALS
+      ? 'w-full'
+      : successfulReferrals === 4
+        ? 'w-4/5'
+        : successfulReferrals === 3
+          ? 'w-3/5'
+          : successfulReferrals === 2
+            ? 'w-2/5'
+            : successfulReferrals === 1
+              ? 'w-1/5'
+              : 'w-0';
 
   const parsedAmount = roundMoney(parseFloat(amountInput));
   const hasValidNumericAmount = Number.isFinite(parsedAmount) && parsedAmount > 0;
@@ -60,11 +84,20 @@ export const WalletView: React.FC<WalletViewProps> = ({
       onToast(err, 'err');
       return;
     }
+    if (!referralRequirementMet) {
+      setReferralGateOpen(true);
+      return;
+    }
     setConfirmOpen(true);
   };
 
   const handleConfirm = async () => {
     if (submitting) return;
+    if (!referralRequirementMet) {
+      setConfirmOpen(false);
+      setReferralGateOpen(true);
+      return;
+    }
     setSubmitting(true);
     try {
       await onSubmitWithdrawal(method, accountNumber.trim(), payoutAmount);
@@ -72,7 +105,13 @@ export const WalletView: React.FC<WalletViewProps> = ({
       setAmountInput('');
       setConfirmOpen(false);
     } catch (err) {
-      onToast(formatAppErrorMessage(err, 'উত্তোলন ব্যর্থ হয়েছে'), 'err');
+      const msg = formatAppErrorMessage(err, 'উত্তোলন ব্যর্থ হয়েছে');
+      if (msg.includes('সফল রেফার')) {
+        setConfirmOpen(false);
+        setReferralGateOpen(true);
+        return;
+      }
+      onToast(msg, 'err');
     } finally {
       setSubmitting(false);
     }
@@ -301,6 +340,65 @@ export const WalletView: React.FC<WalletViewProps> = ({
             >
               {submitting ? 'প্রসেস হচ্ছে...' : 'নিশ্চিত করুন'}
             </button>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={referralGateOpen}
+        onClose={() => setReferralGateOpen(false)}
+        title={`উইথড্র দিতে ${toBn(MIN_WITHDRAW_REFERRALS)}টি সফল রেফার প্রয়োজন`}
+      >
+        <div className="space-y-4">
+          <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-[var(--gold)] shrink-0 mt-0.5" />
+            <p className="text-xs sm:text-sm text-[var(--text)] leading-relaxed">
+              আপনার উত্তোলনের পরিমাণ ও ব্যালেন্স ঠিক থাকলেও উইথড্র সফল করতে কমপক্ষে{' '}
+              <strong className="text-[var(--gold)] font-mono-num">
+                {toBn(MIN_WITHDRAW_REFERRALS)}টি সফল (এক্টিভ) রেফার
+              </strong>{' '}
+              থাকতে হবে। আপনার {toBn(MIN_WITHDRAW_REFERRALS)}টি সফল রেফার পূর্ণ হলেই উইথড্র অনুরোধ পেন্ডিং হিসেবে সাবমিট হবে।
+            </p>
+          </div>
+
+          <div className="p-4 rounded-2xl bg-[var(--surface-2)] border border-[var(--border)] space-y-2.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-[var(--muted)] font-medium">আপনার বর্তমান সফল রেফার</span>
+              <span className="font-bold font-mono-num text-[var(--text)]">
+                {toBn(successfulReferrals)} / {toBn(MIN_WITHDRAW_REFERRALS)} টি
+              </span>
+            </div>
+            <div className="w-full h-2.5 rounded-full bg-[var(--surface)] overflow-hidden border border-[var(--border)]">
+              <div
+                className={`h-full bg-[var(--emerald)] transition-all duration-300 ${referralProgressWidthClass}`}
+              />
+            </div>
+            <p className="text-xs text-[var(--gold)] font-semibold">
+              উইথড্র চালু করতে আরও {toBn(missingReferrals)}টি সফল রেফার প্রয়োজন
+            </p>
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <button
+              type="button"
+              onClick={() => setReferralGateOpen(false)}
+              className="flex-1 min-h-[44px] rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-sm font-semibold cursor-pointer"
+            >
+              ঠিক আছে
+            </button>
+            {onGoReferral && (
+              <button
+                type="button"
+                onClick={() => {
+                  setReferralGateOpen(false);
+                  onGoReferral();
+                }}
+                className="flex-1 min-h-[44px] px-4 rounded-xl bg-[var(--primary)] text-white text-sm font-bold flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Users className="w-4 h-4 shrink-0" />
+                <span>রেফার লিংক শেয়ার করুন</span>
+              </button>
+            )}
           </div>
         </div>
       </Modal>

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Copy, CheckCircle2, Clock, Mail, ShieldAlert, Users, XCircle } from 'lucide-react';
 import type {
   AccountSubmissionRecord,
+  ReferralClaimRecord,
   UserAccount,
 } from '../services/firestoreService';
 import {
@@ -23,6 +24,7 @@ interface TasksViewProps {
   account: UserAccount;
   sellSettings: AccountSellSettingsConfig;
   referralSettings?: ReferralSettingsConfig;
+  referrerClaims?: ReferralClaimRecord[];
   submissions: AccountSubmissionRecord[];
   onSubmitAccountSale: (params: {
     platform: AccountPlatform;
@@ -37,6 +39,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
   account,
   sellSettings,
   referralSettings = DEFAULT_REFERRAL_SETTINGS,
+  referrerClaims = [],
   submissions,
   onSubmitAccountSale,
   onToast,
@@ -283,8 +286,20 @@ export const TasksView: React.FC<TasksViewProps> = ({
               <span className="font-bold font-mono-num text-[var(--primary)]">
                 +৳{fmtBnReward(referralSettings.friendBonus)}
               </span>{' '}
-              বোনাস পাবেন
+              পাবেন · শর্ত: {toBn(Math.max(1, referralSettings.minTasks))}টি এপ্রুভড টাস্ক
             </p>
+            {referrerClaims.length > 0 && (
+              <p className="text-[11px] text-[var(--muted)] font-mono-num mt-1">
+                আমন্ত্রিত: {toBn(referrerClaims.length)} জন · এক্টিভ:{' '}
+                <span className="text-[var(--emerald)] font-semibold">
+                  {toBn(referrerClaims.filter((c) => c.displayStatus === 'এক্টিভ').length)}
+                </span>{' '}
+                · পেন্ডিং:{' '}
+                <span className="text-[var(--gold)] font-semibold">
+                  {toBn(referrerClaims.filter((c) => c.displayStatus === 'পেন্ডিং').length)}
+                </span>
+              </p>
+            )}
           </div>
         </div>
         <button
@@ -292,7 +307,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
           onClick={() => setInviteOpen(true)}
           className="min-h-[40px] px-4 py-2 rounded-xl bg-[var(--primary)] hover:opacity-95 text-white text-xs font-semibold transition-opacity cursor-pointer whitespace-nowrap shrink-0"
         >
-          রেফার লিংক ও কোড দেখুন
+          রেফার লিংক ও তালিকা দেখুন
         </button>
       </section>
 
@@ -435,16 +450,50 @@ export const TasksView: React.FC<TasksViewProps> = ({
             <ol className="list-decimal list-inside space-y-1 text-xs text-[var(--muted)] leading-relaxed">
               <li>
                 আপনার বন্ধুকে আপনার রেফার লিংক থেকে অথবা রেফার কোড{' '}
-                <strong className="font-mono-num text-[var(--text)]">{account.refCode}</strong> ব্যবহার করে রেজিস্ট্রেশন করতে হবে।
+                <strong className="font-mono-num text-[var(--text)]">{account.refCode}</strong> ব্যবহার করে অ্যাকাউন্ট খুলতে হবে।
               </li>
               <li>
-                {referralSettings.minTasks > 0
-                  ? `বন্ধুকে কমপক্ষে ${toBn(referralSettings.minTasks)}টি দৈনিক চেক-ইন বা কাজ সম্পন্ন করতে হবে, তবেই উভয়ের বোনাস যোগ হবে।`
-                  : 'অ্যাকাউন্ট খোলার পর প্রথম কার্যক্রমেই বোনাস আনলক হবে।'}
+                বন্ধু কমপক্ষে{' '}
+                <strong className="font-mono-num text-[var(--text)]">
+                  {toBn(Math.max(1, referralSettings.minTasks))}টি
+                </strong>{' '}
+                টাস্ক সাবমিট করে অ্যাডমিন এপ্রুভাল পেলে রেফার পেন্ডিং থেকে এক্টিভ হবে এবং বোনাস ব্যালেন্সে যোগ হবে।
               </li>
               {referralSettings.conditionNote && <li>{referralSettings.conditionNote}</li>}
             </ol>
           </div>
+
+          {referrerClaims.length > 0 && (
+            <div className="space-y-2">
+              <p className="text-xs font-bold text-[var(--text)]">
+                আমন্ত্রিত বন্ধুরা ({toBn(referrerClaims.length)})
+              </p>
+              <div className="max-h-48 overflow-y-auto rounded-xl bg-[var(--surface-2)] border border-[var(--border)] divide-y divide-[var(--border)]">
+                {referrerClaims.slice(0, 8).map((claim) => {
+                  const isActive = claim.displayStatus === 'এক্টিভ';
+                  return (
+                    <div key={claim.id} className="p-3 flex items-center justify-between gap-2 text-xs">
+                      <div className="min-w-0">
+                        <p className="font-bold truncate text-[var(--text)]">{claim.referredName}</p>
+                        <p className="text-[11px] font-mono-num text-[var(--muted)] truncate">
+                          {claim.referredEmailMasked} · টাস্ক {toBn(Math.min(claim.approvedTasksCount, claim.minTasks))}/
+                          {toBn(claim.minTasks)}
+                        </p>
+                      </div>
+                      <span
+                        className={`font-bold flex items-center gap-1 shrink-0 ${
+                          isActive ? 'text-[var(--emerald)]' : 'text-[var(--gold)]'
+                        }`}
+                      >
+                        {isActive ? <CheckCircle2 className="w-3.5 h-3.5" /> : <Clock className="w-3.5 h-3.5" />}
+                        <span>{claim.displayStatus}</span>
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       </Modal>
     </div>

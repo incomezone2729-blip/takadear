@@ -1,6 +1,7 @@
 export type TelegramEventType =
   | 'account_created'
   | 'checkin'
+  | 'ad_watch'
   | 'task'
   | 'spin'
   | 'referral_bonus'
@@ -15,6 +16,7 @@ export type TelegramEventType =
 export const TELEGRAM_EVENT_TYPES: readonly TelegramEventType[] = [
   'account_created',
   'checkin',
+  'ad_watch',
   'task',
   'spin',
   'referral_bonus',
@@ -189,6 +191,16 @@ export function formatTelegramNotification(
         `📅 <b>দৈনিক চেক-ইন আয়</b>\n` +
         `👤 <b>ইউজার:</b> ${userName}${refPart}\n` +
         `🔥 <b>দিন:</b> দিন ${event.streakDay ?? 1}\n` +
+        `💰 <b>আয়:</b> +${formatTaka(event.amount)}` +
+        balancePart +
+        timePart
+      );
+    }
+    case 'ad_watch': {
+      return (
+        `📺 <b>অ্যাড দেখে আয়</b>\n` +
+        `👤 <b>ইউজার:</b> ${userName}${refPart}\n` +
+        `🎬 <b>দৈনিক অ্যাড:</b> ${event.count ?? 1}টি\n` +
         `💰 <b>আয়:</b> +${formatTaka(event.amount)}` +
         balancePart +
         timePart

@@ -23,6 +23,7 @@ import {
   apiNotFoundHandler,
   asyncHandler,
   buildCorsMiddleware,
+  extractClientIp,
   safeBodyObject,
 } from './src/server/httpHelpers.ts';
 import {
@@ -123,6 +124,18 @@ async function createServer() {
     });
   });
 
+  // 2b. Authenticated client network/IP detection (behind trusted proxy / Cloud Run / Render)
+  app.post('/api/session/network', requireFirebaseAuth, (req: AuthenticatedRequest, res) => {
+    const clientIp = extractClientIp(
+      req.headers as Record<string, string | string[] | undefined>,
+      req.ip || req.socket?.remoteAddress || null
+    );
+    res.json({
+      ip: clientIp,
+      serverTimeMs: Date.now(),
+    });
+  });
+
   // 3. AES-256-GCM encryption endpoint for PII, wallet numbers, & account submissions
   app.post(
     '/api/secure/encrypt',
@@ -202,7 +215,7 @@ async function createServer() {
 
       const body = safeBodyObject(req.body);
       const items = body.items as Array<{ id?: unknown; encrypted?: unknown }> | undefined;
-      if (!Array.isArray(items) || items.length > 350) {
+      if (!Array.isArray(items) || items.length > 1000) {
         res.status(400).json({ error: 'Invalid batch items array' });
         return;
       }
@@ -245,9 +258,9 @@ async function createServer() {
       }
 
       let valid = false;
-      if (action === 'referral' && numericAmount >= 0.5 && numericAmount <= 100) {
+      if (action === 'referral' && numericAmount >= 0.5 && numericAmount <= 500) {
         valid = true;
-      } else if (action === 'referral_friend' && numericAmount >= 0.05 && numericAmount <= 100) {
+      } else if (action === 'referral_friend' && numericAmount >= 0.05 && numericAmount <= 500) {
         valid = true;
       } else if (
         action === 'checkin' &&
@@ -268,6 +281,12 @@ async function createServer() {
         numericAmount >= 1 &&
         numericAmount <= 100000 &&
         (platform === 'gmail' || platform === 'facebook')
+      ) {
+        valid = true;
+      } else if (
+        action === 'redeem_code' &&
+        numericAmount >= 0.05 &&
+        numericAmount <= 100000
       ) {
         valid = true;
       } else if (

@@ -33,6 +33,13 @@ export interface SignedReceiptResponse {
   verifiedAt: number;
 }
 
+export interface AdWatchSessionResponse {
+  sessionToken: string;
+  issuedAt: number;
+  minSeconds: number;
+  expiresAt: number;
+}
+
 const TRANSIENT_GATEWAY_STATUSES = new Set([502, 503, 504]);
 
 async function getBearerHeaders(forceRefresh = false): Promise<Record<string, string>> {
@@ -104,6 +111,22 @@ export async function verifyServerSession(): Promise<SessionVerifyResponse> {
   );
 }
 
+export interface ClientNetworkInfoResponse {
+  ip: string;
+  serverTimeMs: number;
+}
+
+export async function fetchClientNetworkInfo(): Promise<ClientNetworkInfoResponse> {
+  return fetchAuthedJson<ClientNetworkInfoResponse>(
+    '/api/session/network',
+    {
+      method: 'POST',
+      body: JSON.stringify({}),
+    },
+    'নেটওয়ার্ক তথ্য লোড ব্যর্থ হয়েছে'
+  );
+}
+
 export async function encryptFieldOnServer(
   type: 'email' | 'wallet_number' | 'phone' | 'credentials',
   value: string
@@ -170,11 +193,24 @@ export async function fetchAdminSecurityStatus(): Promise<AdminSecurityStatus> {
   );
 }
 
+export async function startAdWatchSession(minSeconds = 20): Promise<AdWatchSessionResponse> {
+  return fetchAuthedJson<AdWatchSessionResponse>(
+    '/api/ads/start',
+    {
+      method: 'POST',
+      body: JSON.stringify({ minSeconds }),
+    },
+    'অ্যাড সেশন শুরু করতে সমস্যা হয়েছে'
+  );
+}
+
 export async function signRewardReceipt(params: {
   action:
     | 'referral'
     | 'referral_friend'
     | 'checkin'
+    | 'ad_watch'
+    | 'redeem_code'
     | 'withdrawal'
     | 'admin_adjust'
     | 'account_submit'
@@ -183,6 +219,8 @@ export async function signRewardReceipt(params: {
   streakDay?: number;
   method?: string;
   platform?: 'gmail' | 'facebook';
+  adSessionToken?: string;
+  watchSeconds?: number;
 }): Promise<SignedReceiptResponse> {
   return fetchAuthedJson<SignedReceiptResponse>(
     '/api/rewards/sign',

@@ -35,6 +35,8 @@ test('Every blueprint collection has an explicit match block in firestore.rules'
     'match /accountSubmissions/{submissionId}',
     'match /supportThreads/{userId}',
     'match /messages/{messageId}',
+    'match /redeemCodes/{codeId}',
+    'match /redeemClaims/{claimId}',
     'match /test/{docId}',
   ];
   assert.ok(paths.length >= requiredSegments.length);
@@ -96,4 +98,27 @@ test('Dirty Dozen security invariants and tightened reward bounds are guarded in
   assert.match(rulesContent, /sameMoneyDelta\(incoming\(\)\.totalAmount,\s*incoming\(\)\.amount,\s*incoming\(\)\.fee,\s*0\)/);
   // 11. Immutable transactions and support messages
   assert.match(rulesContent, /allow update, delete:\s*if false;/);
+  // 12. Referral tracking privacy (masked email + name), safe non-existent doc get, admin-approved task activation, and 5-referral withdrawal rule
+  assert.match(rulesContent, /'referredName'/);
+  assert.match(rulesContent, /'referredEmailMasked'/);
+  assert.match(rulesContent, /'approvedTasksCount'/);
+  assert.match(rulesContent, /claimId\s*==\s*request\.auth\.uid/);
+  assert.match(rulesContent, /incoming\(\)\.approvedTasksCount\s*==\s*0/);
+  assert.match(rulesContent, /incoming\(\)\.qualified\s*==\s*false/);
+  assert.match(rulesContent, /data\.minTasks\s*>=\s*1\s*&&\s*data\.minTasks\s*<=\s*50/);
+  assert.match(rulesContent, /existing\(\)\.referrals\s*>=\s*5/);
+  assert.match(rulesContent, /users\/\$\(request\.auth\.uid\)\)\.data\.referrals\s*>=\s*5/);
+  // 13. Admin-readable unmasked fields on strictly isolated docs (owner || admin)
+  assert.match(rulesContent, /isValidPrivateVault\(data\)[\s\S]*'email', 'phone'/);
+  assert.match(rulesContent, /isValidPrivateVault\(data\)[\s\S]*'registrationIp', 'currentIp', 'loginIps'/);
+  assert.match(rulesContent, /isValidWithdrawal\(data\)[\s\S]*'accountNumber'/);
+  assert.match(rulesContent, /isValidAccountSubmission\(data\)[\s\S]*'identifier', 'password', 'note'/);
+  // 14. Redeem codes (1-claim per user, admin-managed limits) and presence heartbeat
+  assert.match(rulesContent, /function isValidRedeemCode\(data\)/);
+  assert.match(rulesContent, /function isValidRedeemClaim\(data\)/);
+  assert.match(rulesContent, /function isRedeemCodeAction\(\)/);
+  assert.match(rulesContent, /function isPresenceHeartbeatAction\(\)/);
+  assert.match(rulesContent, /claimId\s*==\s*incoming\(\)\.code\s*\+\s*'_'\s*\+\s*request\.auth\.uid/);
+  assert.match(rulesContent, /allow list:\s*if isAdmin\(\);/);
 });
+

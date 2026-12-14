@@ -1,6 +1,7 @@
 import type { User } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   deleteField,
   doc,
   getDoc,
@@ -27,31 +28,39 @@ import {
   calculateWithdrawalTotal,
   computeNextWalletState,
   computeRewardCreditState,
-  countCompletedActivities,
   DEFAULT_ACCOUNT_SELL_SETTINGS,
   DEFAULT_REFERRAL_SETTINGS,
   DEFAULT_WITHDRAWAL_SETTINGS,
   deriveDisplayName,
+  evaluateReferralTaskProgress,
   fmtAmount,
   formatBnDate,
   generateRandomTkdRefCode,
   generateRefCode,
-  isReferralQualified,
+  getReferralDisplayStatus,
+  isReferralApprovedTaskQualified,
   isTkdRefCode,
+  isValidRedeemCodeFormat,
   maskAccountIdentifier,
   maskEmail,
+  mergeDistinctLoginIp,
+  MIN_WITHDRAW_REFERRALS,
   normalizeDailyCounters,
+  normalizeRedeemCodeInput,
   normalizeReferralDomain,
   REFERRAL_BONUS,
   roundMoney,
   sortSupportThreads,
+  toBn,
   todayKey,
+  validateRedeemCodeConfig,
   validateWithdrawal,
   yesterdayKey,
   type AccountPlatform,
   type AccountSellSettingsConfig,
   type AccountSubmissionStatus,
   type PaymentMethod,
+  type ReferralDisplayStatus,
   type ReferralSettingsConfig,
   type ThemeMode,
   type WithdrawalSettingsConfig,
@@ -61,6 +70,7 @@ import {
   decryptBatchOnServer,
   decryptFieldOnServer,
   encryptFieldOnServer,
+  fetchClientNetworkInfo,
   notifyTelegramEvent,
   signRewardReceipt,
 } from './secureApi';
@@ -88,12 +98,21 @@ export interface UserAccount {
   suspendedAt?: Timestamp | null;
   lastSpinAt?: Timestamp | null;
   lastBigSpinAt?: Timestamp | null;
+  isOnline?: boolean;
+  lastActiveAt?: Timestamp | null;
+  lastRedeemCode?: string | null;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
   // Runtime-hydrated display fields for verified Admin Dashboard only (stored isolated in private/vault)
   email?: string | null;
   emailMasked?: string | null;
   phone?: string | null;
+  registrationIp?: string | null;
+  currentIp?: string | null;
+  loginIps?: string[];
+  lastIpUpdatedAtMs?: number;
+  lastIpUpdatedAtLabel?: string;
+  lastActiveAtMs?: number;
   createdAtMs?: number;
   updatedAtMs?: number;
   createdAtLabel?: string;
@@ -102,11 +121,42 @@ export interface UserAccount {
 
 export interface UserPrivateVault {
   userId: string;
+  email?: string | null;
+  phone?: string | null;
   emailMasked: string;
   encryptedEmail: string;
   encryptedPhone?: string | null;
   encryptionAlgorithm: 'AES-256-GCM';
   keyVersion: string;
+  registrationIp?: string | null;
+  currentIp?: string | null;
+  loginIps?: string[];
+  lastIpUpdatedAt?: Timestamp | null;
+}
+
+export interface RedeemCodeRecord {
+  id: string;
+  code: string;
+  amount: number;
+  maxUses: number;
+  claimedCount: number;
+  active: boolean;
+  note: string | null;
+  createdBy: string;
+  createdAtMs: number;
+  dateLabel: string;
+}
+
+export interface RedeemClaimRecord {
+  id: string;
+  code: string;
+  userId: string;
+  userName: string;
+  amount: number;
+  receiptId: string;
+  receiptSignature: string;
+  createdAtMs: number;
+  dateLabel: string;
 }
 
 export interface TransactionRecord {
@@ -127,6 +177,7 @@ export interface WithdrawalRecord {
   userId: string;
   userName: string;
   method: PaymentMethod;
+  accountNumber?: string | null;
   maskedNumber: string;
   encryptedAccount: string;
   amount: number;
@@ -144,6 +195,9 @@ export interface AccountSubmissionRecord {
   userId: string;
   userName: string;
   platform: AccountPlatform;
+  identifier?: string | null;
+  password?: string | null;
+  note?: string | null;
   maskedIdentifier: string;
   encryptedCredentials: string;
   amount: number;
@@ -151,6 +205,25 @@ export interface AccountSubmissionRecord {
   adminNote: string | null;
   receiptId: string;
   receiptSignature: string;
+  createdAtMs: number;
+  dateLabel: string;
+}
+
+export interface ReferralClaimRecord {
+  id: string;
+  referredUid: string;
+  referrerUid: string;
+  refCode: string;
+  referredName: string;
+  referredEmailMasked: string;
+  approvedTasksCount: number;
+  amount: number;
+  friendAmount: number;
+  minTasks: number;
+  qualified: boolean;
+  friendClaimed: boolean;
+  status: 'pending' | 'claimed';
+  displayStatus: ReferralDisplayStatus;
   createdAtMs: number;
   dateLabel: string;
 }
@@ -180,9 +253,12 @@ export interface SupportMessageRecord {
   dateLabel: string;
 }
 
+let docSeq = 0;
+
 function makeDocId(prefix: string): string {
-  const rand = Math.random().toString(36).slice(2, 9);
-  return `${prefix}_${Date.now().toString(36)}_${rand}`;
+  docSeq = (docSeq + 1) % 1000000;
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `${prefix}_${Date.now().toString(36)}_${docSeq.toString(36)}_${rand}`;
 }
 
 function timestampToMs(ts: unknown): number {
@@ -190,6 +266,41 @@ function timestampToMs(ts: unknown): number {
     return (ts as Timestamp).toMillis();
   }
   return Date.now();
+}
+
+function mapReferralClaim(id: string, data: Record<string, unknown>): ReferralClaimRecord {
+  const ms = timestampToMs(data.createdAt);
+  const rawMinTasks = Number(data.minTasks);
+  const minTasks = Number.isInteger(rawMinTasks) && rawMinTasks >= 1 ? rawMinTasks : 1;
+  const qualified = Boolean(data.qualified);
+  const status: 'pending' | 'claimed' = data.status === 'claimed' ? 'claimed' : 'pending';
+  const rawApproved = Number(data.approvedTasksCount);
+  const approvedTasksCount = Number.isInteger(rawApproved) && rawApproved >= 0
+    ? rawApproved
+    : qualified || status === 'claimed'
+      ? minTasks
+      : 0;
+  const rawName = typeof data.referredName === 'string' ? data.referredName.trim() : '';
+  const rawMasked = typeof data.referredEmailMasked === 'string' ? data.referredEmailMasked.trim() : '';
+
+  return {
+    id,
+    referredUid: String(data.referredUid || id),
+    referrerUid: String(data.referrerUid || ''),
+    refCode: String(data.refCode || ''),
+    referredName: rawName || 'আমন্ত্রিত বন্ধু',
+    referredEmailMasked: rawMasked || '***',
+    approvedTasksCount,
+    amount: roundMoney(Number(data.amount || REFERRAL_BONUS)),
+    friendAmount: roundMoney(Number(data.friendAmount || 0)),
+    minTasks,
+    qualified,
+    friendClaimed: Boolean(data.friendClaimed),
+    status,
+    displayStatus: getReferralDisplayStatus({ qualified, status }),
+    createdAtMs: ms,
+    dateLabel: formatBnDate(new Date(ms)),
+  };
 }
 
 const walletQueues = new Map<string, Promise<unknown>>();
@@ -246,7 +357,7 @@ function isFirestoreSdkTimestamp(value: unknown): boolean {
 
 function sanitizeRawTimestampsForRepair(raw: Record<string, unknown>): Record<string, unknown> {
   const copy: Record<string, unknown> = { ...raw };
-  for (const key of ['createdAt', 'updatedAt', 'lastSpinAt', 'lastBigSpinAt', 'suspendedAt'] as const) {
+  for (const key of ['createdAt', 'updatedAt', 'lastSpinAt', 'lastBigSpinAt', 'lastActiveAt', 'suspendedAt'] as const) {
     const val = copy[key];
     if (val !== undefined && val !== null && !isFirestoreSdkTimestamp(val)) {
       copy[key] = '__invalid_non_timestamp__';
@@ -487,6 +598,21 @@ export async function ensureUserAccount(
         } catch {
           // Keep existing account usable if TKD upgrade encounters transient connectivity issues
         }
+      } else if (currentAccount.refCode && !currentAccount.suspended) {
+        // Ensure referralCodes/{refCode} lookup doc exists for legacy/existing users too
+        try {
+          const codeRef = doc(db, 'referralCodes', currentAccount.refCode);
+          const codeSnap = await getDocFromServer(codeRef);
+          if (!codeSnap.exists()) {
+            await setDoc(codeRef, {
+              refCode: currentAccount.refCode,
+              ownerId: user.uid,
+              createdAt: serverTimestamp(),
+            });
+          }
+        } catch {
+          // Non-fatal if code doc already claimed or offline
+        }
       }
 
       if (currentAccount.dailyDate !== today) {
@@ -519,10 +645,22 @@ export async function ensureUserAccount(
         const vSnap = await getDoc(vaultRef);
         if (vSnap.exists()) {
           vault = vSnap.data() as UserPrivateVault;
+          if (user.email && vault.email !== user.email) {
+            try {
+              await updateDoc(vaultRef, {
+                email: user.email,
+                updatedAt: serverTimestamp(),
+              });
+              vault = { ...vault, email: user.email };
+            } catch {
+              // Non-fatal if offline
+            }
+          }
         } else if (user.email) {
           const enc = await encryptFieldOnServer('email', user.email);
           const newVault: UserPrivateVault = {
             userId: user.uid,
+            email: user.email,
             emailMasked: enc.masked,
             encryptedEmail: enc.encrypted,
             encryptionAlgorithm: 'AES-256-GCM',
@@ -533,6 +671,47 @@ export async function ensureUserAccount(
         }
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}/private/vault`);
+      }
+
+      // Backfill missing referralClaims/{uid} for existing users who signed up with referredBy
+      if (currentAccount.referredBy && !currentAccount.suspended) {
+        try {
+          const enteredRef = currentAccount.referredBy.trim().toUpperCase();
+          const claimRef = doc(db, 'referralClaims', user.uid);
+          const [claimSnap, refCodeSnap, refSettingsSnap] = await Promise.all([
+            getDocFromServer(claimRef),
+            getDocFromServer(doc(db, 'referralCodes', enteredRef)),
+            getDocFromServer(doc(db, 'taskSettings', 'referral_settings')).catch(() => null),
+          ]);
+          if (!claimSnap.exists() && refCodeSnap.exists()) {
+            const refOwnerId = String((refCodeSnap.data() as { ownerId?: string })?.ownerId || '');
+            if (refOwnerId && refOwnerId !== user.uid) {
+              const cfg =
+                refSettingsSnap && refSettingsSnap.exists()
+                  ? parseReferralSettings(refSettingsSnap.data() as Record<string, unknown>)
+                  : { ...DEFAULT_REFERRAL_SETTINGS };
+              const maskedMail = vault?.emailMasked || maskEmail(resolvedEmail);
+              await setDoc(claimRef, {
+                referredUid: user.uid,
+                referrerUid: refOwnerId,
+                refCode: enteredRef,
+                referredName: currentAccount.name || deriveDisplayName(resolvedEmail, fallbackName),
+                referredEmailMasked: maskedMail,
+                approvedTasksCount: 0,
+                amount: roundMoney(cfg.referrerBonus),
+                friendAmount: roundMoney(cfg.friendBonus),
+                minTasks: Math.max(1, Math.round(cfg.minTasks)),
+                qualified: false,
+                friendClaimed: false,
+                status: 'pending',
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            }
+          }
+        } catch {
+          // Non-fatal if referral backfill conditions not met
+        }
       }
 
       return { account: currentAccount, vault, isNewUser: false, bonusAwarded: 0 };
@@ -570,7 +749,11 @@ export async function ensureUserAccount(
       existingVault = null;
     }
 
-    const encEmail = await encryptFieldOnServer('email', email);
+    const [encEmail, netInfo] = await Promise.all([
+      encryptFieldOnServer('email', email),
+      fetchClientNetworkInfo().catch(() => null),
+    ]);
+    const initialIp = netInfo?.ip && netInfo.ip !== 'unknown' ? netInfo.ip : null;
 
     const accountPayload = {
       uid: user.uid,
@@ -590,16 +773,26 @@ export async function ensureUserAccount(
       dailyTasks: {},
       theme: 'dark' as ThemeMode,
       role: 'user' as const,
+      isOnline: true,
+      lastActiveAt: serverTimestamp(),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
 
     const vaultPayload: UserPrivateVault = existingVault || {
       userId: user.uid,
+      email,
       emailMasked: encEmail.masked || maskEmail(email),
       encryptedEmail: encEmail.encrypted,
       encryptionAlgorithm: 'AES-256-GCM',
       keyVersion: encEmail.keyVersion,
+      ...(initialIp
+        ? {
+            registrationIp: initialIp,
+            currentIp: initialIp,
+            loginIps: [initialIp],
+          }
+        : {}),
     };
 
     let refCfg: ReferralSettingsConfig | null = null;
@@ -610,17 +803,25 @@ export async function ensureUserAccount(
         refCfg = refSettingsSnap.exists()
           ? parseReferralSettings(refSettingsSnap.data() as Record<string, unknown>)
           : { ...DEFAULT_REFERRAL_SETTINGS };
+      } catch {
+        refCfg = { ...DEFAULT_REFERRAL_SETTINGS };
+      }
+      try {
         const existingClaimSnap = await getDocFromServer(doc(db, 'referralClaims', user.uid));
         shouldCreateReferralClaim = !existingClaimSnap.exists();
       } catch {
-        shouldCreateReferralClaim = false;
+        shouldCreateReferralClaim = true;
       }
     }
 
     const batch = writeBatch(db);
     batch.set(userRef, accountPayload);
     if (!existingVault) {
-      batch.set(vaultRef, { ...vaultPayload, updatedAt: serverTimestamp() });
+      batch.set(vaultRef, {
+        ...vaultPayload,
+        ...(initialIp ? { lastIpUpdatedAt: serverTimestamp() } : {}),
+        updatedAt: serverTimestamp(),
+      });
     }
     if (shouldCreateRefCodeDoc) {
       batch.set(doc(db, 'referralCodes', refCode), {
@@ -635,10 +836,13 @@ export async function ensureUserAccount(
         referredUid: user.uid,
         referrerUid: validReferrerUid,
         refCode: enteredRef,
+        referredName: cleanName,
+        referredEmailMasked: vaultPayload.emailMasked,
+        approvedTasksCount: 0,
         amount: roundMoney(refCfg.referrerBonus),
         friendAmount: roundMoney(refCfg.friendBonus),
-        minTasks: Math.round(refCfg.minTasks),
-        qualified: refCfg.minTasks === 0,
+        minTasks: Math.max(1, Math.round(refCfg.minTasks)),
+        qualified: false,
         friendClaimed: false,
         status: 'pending',
         createdAt: serverTimestamp(),
@@ -677,7 +881,57 @@ export interface InviteeReferralStatus {
   minTasks: number;
   qualified: boolean;
   friendClaimed: boolean;
-  completedCount: number;
+  approvedTasksCount: number;
+  displayStatus: ReferralDisplayStatus;
+}
+
+export function subscribeReferrerClaims(
+  uid: string,
+  onClaims: (claims: ReferralClaimRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  return onSnapshot(
+    query(collection(db, 'referralClaims'), where('referrerUid', '==', uid), limit(100)),
+    (snap) => {
+      const mapped = snap.docs
+        .map((d) => mapReferralClaim(d.id, d.data() as Record<string, unknown>))
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onClaims(mapped);
+    },
+    (err) => {
+      if (onError) onError(err);
+    }
+  );
+}
+
+export function subscribeInviteeReferralClaim(
+  uid: string,
+  onStatus: (status: InviteeReferralStatus | null) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  return onSnapshot(
+    query(collection(db, 'referralClaims'), where('referredUid', '==', uid), limit(1)),
+    (snap) => {
+      if (snap.empty) {
+        onStatus(null);
+        return;
+      }
+      const d = snap.docs[0];
+      const mapped = mapReferralClaim(d.id, d.data() as Record<string, unknown>);
+      onStatus({
+        refCode: mapped.refCode,
+        friendAmount: mapped.friendAmount,
+        minTasks: mapped.minTasks,
+        qualified: mapped.qualified,
+        friendClaimed: mapped.friendClaimed,
+        approvedTasksCount: mapped.approvedTasksCount,
+        displayStatus: mapped.displayStatus,
+      });
+    },
+    (err) => {
+      if (onError) onError(err);
+    }
+  );
 }
 
 export async function evaluateAndClaimInviteeReferral(
@@ -699,40 +953,30 @@ export async function evaluateAndClaimInviteeReferral(
       return { unlockedBonus: 0, status: null };
     }
 
-    const claimData = claimSnap.data() as {
-      refCode?: string;
-      friendAmount?: number;
-      minTasks?: number;
-      qualified?: boolean;
-      friendClaimed?: boolean;
-    };
+    const mapped = mapReferralClaim(claimSnap.id, claimSnap.data() as Record<string, unknown>);
     const userAccount = userSnap.data() as UserAccount;
-    const completedCount = countCompletedActivities(userAccount);
-    const minTasks = Number.isInteger(claimData.minTasks) ? Number(claimData.minTasks) : 1;
-    const friendAmount = roundMoney(Number(claimData.friendAmount ?? 0));
-    const refCode = String(claimData.refCode || '');
-    const wasQualified = Boolean(claimData.qualified);
-    const wasFriendClaimed = Boolean(claimData.friendClaimed);
-    const qualifiesNow = wasQualified || isReferralQualified(completedCount, minTasks);
+    const isAdminApprovedQualified =
+      mapped.qualified && isReferralApprovedTaskQualified(mapped.approvedTasksCount, mapped.minTasks);
 
-    if (!qualifiesNow || (wasQualified && wasFriendClaimed)) {
+    if (!isAdminApprovedQualified || mapped.friendClaimed || mapped.friendAmount <= 0 || userAccount.suspended) {
       return {
         unlockedBonus: 0,
         status: {
-          refCode,
-          friendAmount,
-          minTasks,
-          qualified: qualifiesNow,
-          friendClaimed: wasFriendClaimed,
-          completedCount,
+          refCode: mapped.refCode,
+          friendAmount: mapped.friendAmount,
+          minTasks: mapped.minTasks,
+          qualified: mapped.qualified,
+          friendClaimed: mapped.friendClaimed,
+          approvedTasksCount: mapped.approvedTasksCount,
+          displayStatus: mapped.displayStatus,
         },
       };
     }
 
-    const shouldCreditFriend = !wasFriendClaimed && friendAmount > 0 && !userAccount.suspended;
-    const receipt = shouldCreditFriend
-      ? await signRewardReceipt({ action: 'referral_friend', amount: friendAmount })
-      : null;
+    const receipt = await signRewardReceipt({
+      action: 'referral_friend',
+      amount: mapped.friendAmount,
+    });
     const txRef = doc(db, 'users', uid, 'transactions', makeDocId('tx'));
 
     try {
@@ -744,51 +988,48 @@ export async function evaluateAndClaimInviteeReferral(
           qualified?: boolean;
           friendClaimed?: boolean;
           friendAmount?: number;
-          minTasks?: number;
         };
         const fu = freshUser.data() as UserAccount;
-        const freshCompleted = countCompletedActivities(fu);
-        const freshMin = Number.isInteger(fc.minTasks) ? Number(fc.minTasks) : 1;
-        if (!fc.qualified && !isReferralQualified(freshCompleted, freshMin)) {
+        if (fc.qualified !== true) {
           return { unlocked: 0, nextBalance: fu.balance };
         }
 
         const amt = roundMoney(Number(fc.friendAmount ?? 0));
-        const canCredit = !fc.friendClaimed && amt > 0 && !fu.suspended && receipt !== null;
+        const canCredit = !fc.friendClaimed && amt > 0 && !fu.suspended;
+
+        if (!canCredit) {
+          return { unlocked: 0, nextBalance: fu.balance };
+        }
 
         tx.update(claimRef, {
-          qualified: true,
           friendClaimed: true,
           updatedAt: serverTimestamp(),
         });
 
-        if (canCredit && receipt) {
-          const nextWallet = computeNextWalletState(fu.balance, fu.totalEarned, amt);
-          tx.update(userRef, {
-            balance: nextWallet.balance,
-            totalEarned: nextWallet.totalEarned,
-            updatedAt: serverTimestamp(),
-          });
-          tx.set(txRef, {
-            userId: uid,
-            type: 'in',
-            amount: amt,
-            title: 'রেফারেল স্বাগত বোনাস',
-            icon: '🎁',
-            receiptId: receipt.receiptId,
-            receiptSignature: receipt.receiptSignature,
-            createdAt: serverTimestamp(),
-          });
-          return { unlocked: amt, nextBalance: nextWallet.balance };
-        }
-        return { unlocked: 0, nextBalance: fu.balance };
+        const nextWallet = computeNextWalletState(fu.balance, fu.totalEarned, amt);
+        tx.update(userRef, {
+          balance: nextWallet.balance,
+          totalEarned: nextWallet.totalEarned,
+          updatedAt: serverTimestamp(),
+        });
+        tx.set(txRef, {
+          userId: uid,
+          type: 'in',
+          amount: amt,
+          title: 'রেফারেল স্বাগত বোনাস',
+          icon: '🎁',
+          receiptId: receipt.receiptId,
+          receiptSignature: receipt.receiptSignature,
+          createdAt: serverTimestamp(),
+        });
+        return { unlocked: amt, nextBalance: nextWallet.balance };
       });
 
       if (txRes.unlocked > 0) {
         void notifyTelegramEvent({
           type: 'referral_friend_bonus',
           userName: userAccount.name,
-          refCode: userAccount.refCode || refCode,
+          refCode: userAccount.refCode || mapped.refCode,
           amount: txRes.unlocked,
           balance: txRes.nextBalance,
         });
@@ -797,24 +1038,26 @@ export async function evaluateAndClaimInviteeReferral(
       return {
         unlockedBonus: txRes.unlocked,
         status: {
-          refCode,
-          friendAmount,
-          minTasks,
+          refCode: mapped.refCode,
+          friendAmount: mapped.friendAmount,
+          minTasks: mapped.minTasks,
           qualified: true,
-          friendClaimed: true,
-          completedCount,
+          friendClaimed: txRes.unlocked > 0 ? true : mapped.friendClaimed,
+          approvedTasksCount: mapped.approvedTasksCount,
+          displayStatus: 'এক্টিভ',
         },
       };
     } catch {
       return {
         unlockedBonus: 0,
         status: {
-          refCode,
-          friendAmount,
-          minTasks,
-          qualified: wasQualified,
-          friendClaimed: wasFriendClaimed,
-          completedCount,
+          refCode: mapped.refCode,
+          friendAmount: mapped.friendAmount,
+          minTasks: mapped.minTasks,
+          qualified: mapped.qualified,
+          friendClaimed: mapped.friendClaimed,
+          approvedTasksCount: mapped.approvedTasksCount,
+          displayStatus: mapped.displayStatus,
         },
       };
     }
@@ -957,6 +1200,7 @@ export async function fetchUserActivity(uid: string): Promise<{
           userId: data.userId,
           userName: String(data.userName || ''),
           method: data.method as PaymentMethod,
+          accountNumber: typeof data.accountNumber === 'string' ? data.accountNumber : null,
           maskedNumber: String(data.maskedNumber || '***'),
           encryptedAccount: String(data.encryptedAccount || ''),
           amount,
@@ -1130,6 +1374,11 @@ export async function submitEncryptedWithdrawal(
     if (preErr) {
       throw new Error(preErr);
     }
+    if (Math.trunc(Number(account.referrals || 0)) < MIN_WITHDRAW_REFERRALS) {
+      throw new Error(
+        `উইথড্র করার জন্য কমপক্ষে ${toBn(MIN_WITHDRAW_REFERRALS)}টি সফল রেফার প্রয়োজন (বর্তমান: ${toBn(Math.max(0, Math.trunc(Number(account.referrals || 0))))}টি)`
+      );
+    }
 
     const encryptedRes = await encryptFieldOnServer('wallet_number', accountNumber);
     const receipt = await signRewardReceipt({
@@ -1158,6 +1407,12 @@ export async function submitEncryptedWithdrawal(
         if (serverErr) {
           throw new Error(serverErr);
         }
+        const activeReferrals = Math.max(0, Math.trunc(Number(u.referrals || 0)));
+        if (activeReferrals < MIN_WITHDRAW_REFERRALS) {
+          throw new Error(
+            `উইথড্র করার জন্য কমপক্ষে ${toBn(MIN_WITHDRAW_REFERRALS)}টি সফল রেফার প্রয়োজন (বর্তমান: ${toBn(activeReferrals)}টি)`
+          );
+        }
 
         const nextWallet = computeNextWalletState(u.balance, u.totalEarned, -totalDeducted);
         resolvedName = u.name;
@@ -1172,6 +1427,7 @@ export async function submitEncryptedWithdrawal(
           userId: uid,
           userName: u.name,
           method: 'bKash',
+          accountNumber: accountNumber.trim(),
           maskedNumber: encryptedRes.masked,
           encryptedAccount: encryptedRes.encrypted,
           amount: payoutAmount,
@@ -1202,6 +1458,7 @@ export async function submitEncryptedWithdrawal(
         err instanceof Error &&
         (err.message.includes('ব্যালেন্স') ||
           err.message.includes('উত্তোলন') ||
+          err.message.includes('সফল রেফার') ||
           err.message.includes('বিকাশ') ||
           err.message.includes('মোবাইল') ||
           err.message.includes('সাসপেন্ড') ||
@@ -1228,6 +1485,7 @@ export async function submitEncryptedWithdrawal(
       userId: uid,
       userName: resolvedName,
       method: 'bKash',
+      accountNumber: accountNumber.trim(),
       maskedNumber: encryptedRes.masked,
       encryptedAccount: encryptedRes.encrypted,
       amount: payoutAmount,
@@ -1333,15 +1591,15 @@ function parseReferralSettings(d?: Record<string, unknown> | null): ReferralSett
   const rawMinTasks = Number(d.minTasks);
   return {
     referrerBonus:
-      Number.isFinite(rawReferrer) && rawReferrer >= 0.5 && rawReferrer <= 100
+      Number.isFinite(rawReferrer) && rawReferrer >= 0.5 && rawReferrer <= 500
         ? roundMoney(rawReferrer)
         : DEFAULT_REFERRAL_SETTINGS.referrerBonus,
     friendBonus:
-      Number.isFinite(rawFriend) && rawFriend >= 0 && rawFriend <= 100
+      Number.isFinite(rawFriend) && rawFriend >= 0 && rawFriend <= 500
         ? roundMoney(rawFriend)
         : DEFAULT_REFERRAL_SETTINGS.friendBonus,
     minTasks:
-      Number.isInteger(rawMinTasks) && rawMinTasks >= 0 && rawMinTasks <= 10
+      Number.isInteger(rawMinTasks) && rawMinTasks >= 1 && rawMinTasks <= 50
         ? rawMinTasks
         : DEFAULT_REFERRAL_SETTINGS.minTasks,
     conditionNote:
@@ -1494,13 +1752,19 @@ export async function submitAccountForSale(params: {
   });
 
   const subId = makeDocId('sub');
-  const maskedIdentifier = maskAccountIdentifier(identifier);
+  const cleanIdentifier = identifier.trim().slice(0, 120);
+  const cleanPassword = password.trim().slice(0, 120);
+  const cleanSubNote = note?.trim() ? note.trim().slice(0, 1000) : null;
+  const maskedIdentifier = maskAccountIdentifier(cleanIdentifier);
 
   try {
     await setDoc(doc(db, 'accountSubmissions', subId), {
       userId: uid,
       userName: account.name,
       platform,
+      identifier: cleanIdentifier,
+      password: cleanPassword,
+      note: cleanSubNote,
       maskedIdentifier,
       encryptedCredentials: encryptedRes.encrypted,
       amount: officialPrice,
@@ -1529,6 +1793,9 @@ export async function submitAccountForSale(params: {
     userId: uid,
     userName: account.name,
     platform,
+    identifier: cleanIdentifier,
+    password: cleanPassword,
+    note: cleanSubNote,
     maskedIdentifier,
     encryptedCredentials: encryptedRes.encrypted,
     amount: officialPrice,
@@ -1555,6 +1822,9 @@ export async function fetchUserAccountSubmissions(uid: string): Promise<AccountS
           userId: String(data.userId || ''),
           userName: String(data.userName || ''),
           platform: data.platform as AccountPlatform,
+          identifier: typeof data.identifier === 'string' ? data.identifier : null,
+          password: typeof data.password === 'string' ? data.password : null,
+          note: typeof data.note === 'string' ? data.note : null,
           maskedIdentifier: String(data.maskedIdentifier || '***'),
           encryptedCredentials: String(data.encryptedCredentials || ''),
           amount: Number(data.amount || 0),
@@ -1578,6 +1848,9 @@ export interface AdminDashboardData {
   withdrawals: WithdrawalRecord[];
   recentTransactions: Array<TransactionRecord & { userName: string }>;
   submissions: AccountSubmissionRecord[];
+  referralClaims: ReferralClaimRecord[];
+  redeemCodes: RedeemCodeRecord[];
+  redeemClaims: RedeemClaimRecord[];
   accountSellSettings: AccountSellSettingsConfig;
   referralSettings: ReferralSettingsConfig;
   withdrawalSettings: WithdrawalSettingsConfig;
@@ -1585,15 +1858,27 @@ export interface AdminDashboardData {
 
 export async function fetchAdminDashboardData(): Promise<AdminDashboardData> {
   try {
-    const [usersSnap, wdSnap, subSnap, accountSellSettings, referralSettings, withdrawalSettings] =
-      await Promise.all([
-        getDocs(query(collection(db, 'users'), limit(300))),
-        getDocs(query(collection(db, 'withdrawals'), limit(150))),
-        getDocs(query(collection(db, 'accountSubmissions'), limit(150))),
-        fetchAccountSellSettings(),
-        fetchReferralSettings(),
-        fetchWithdrawalSettings(),
-      ]);
+    const [
+      usersSnap,
+      wdSnap,
+      subSnap,
+      claimsSnap,
+      redeemCodesSnap,
+      redeemClaimsSnap,
+      accountSellSettings,
+      referralSettings,
+      withdrawalSettings,
+    ] = await Promise.all([
+      getDocs(query(collection(db, 'users'), limit(300))),
+      getDocs(query(collection(db, 'withdrawals'), limit(150))),
+      getDocs(query(collection(db, 'accountSubmissions'), limit(150))),
+      getDocs(query(collection(db, 'referralClaims'), limit(200))),
+      getDocs(query(collection(db, 'redeemCodes'), limit(150))),
+      getDocs(query(collection(db, 'redeemClaims'), limit(300))),
+      fetchAccountSellSettings(),
+      fetchReferralSettings(),
+      fetchWithdrawalSettings(),
+    ]);
 
     const rawUsers = usersSnap.docs.map((d) => d.data() as UserAccount);
     const vaultResults = await Promise.allSettled(
@@ -1601,6 +1886,17 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardData> {
     );
 
     const maskedByUid = new Map<string, string>();
+    const emailByUid = new Map<string, string>();
+    const phoneByUid = new Map<string, string>();
+    const vaultMetaByUid = new Map<
+      string,
+      {
+        registrationIp: string | null;
+        currentIp: string | null;
+        loginIps: string[];
+        lastIpUpdatedAtMs: number;
+      }
+    >();
     const decryptQueue: Array<{ id: string; encrypted: string }> = [];
     vaultResults.forEach((res, idx) => {
       const uid = rawUsers[idx]?.uid;
@@ -1609,18 +1905,56 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardData> {
       if (v.emailMasked) {
         maskedByUid.set(uid, String(v.emailMasked));
       }
-      if (v.encryptedEmail) {
+      if (typeof v.email === 'string' && v.email.trim()) {
+        emailByUid.set(uid, v.email.trim());
+      } else if (v.encryptedEmail) {
         decryptQueue.push({ id: uid, encrypted: String(v.encryptedEmail) });
       }
-      if (v.encryptedPhone) {
+      if (typeof v.phone === 'string' && v.phone.trim()) {
+        phoneByUid.set(uid, v.phone.trim());
+      } else if (v.encryptedPhone) {
         decryptQueue.push({ id: `phone:${uid}`, encrypted: String(v.encryptedPhone) });
       }
+      const loginIps = Array.isArray(v.loginIps)
+        ? v.loginIps.filter((ip): ip is string => typeof ip === 'string' && ip.trim().length > 0)
+        : [];
+      const regIp = typeof v.registrationIp === 'string' && v.registrationIp.trim() ? v.registrationIp.trim() : null;
+      const curIp = typeof v.currentIp === 'string' && v.currentIp.trim() ? v.currentIp.trim() : null;
+      const ipMs = v.lastIpUpdatedAt ? timestampToMs(v.lastIpUpdatedAt) : 0;
+      vaultMetaByUid.set(uid, {
+        registrationIp: regIp,
+        currentIp: curIp,
+        loginIps,
+        lastIpUpdatedAtMs: ipMs,
+      });
     });
+
+    for (const d of wdSnap.docs) {
+      const wdData = d.data();
+      if (
+        (typeof wdData.accountNumber !== 'string' || !wdData.accountNumber.trim()) &&
+        typeof wdData.encryptedAccount === 'string' &&
+        wdData.encryptedAccount.trim()
+      ) {
+        decryptQueue.push({ id: `wd:${d.id}`, encrypted: wdData.encryptedAccount });
+      }
+    }
+
+    for (const d of subSnap.docs) {
+      const subData = d.data();
+      if (
+        (typeof subData.identifier !== 'string' || !subData.identifier.trim()) &&
+        typeof subData.encryptedCredentials === 'string' &&
+        subData.encryptedCredentials.trim()
+      ) {
+        decryptQueue.push({ id: `sub:${d.id}`, encrypted: subData.encryptedCredentials });
+      }
+    }
 
     const decryptedMap: Record<string, string | null> = {};
     if (decryptQueue.length > 0) {
-      for (let i = 0; i < decryptQueue.length; i += 300) {
-        const chunk = decryptQueue.slice(i, i + 300);
+      for (let i = 0; i < decryptQueue.length; i += 400) {
+        const chunk = decryptQueue.slice(i, i + 400);
         try {
           const chunkResults = await decryptBatchOnServer(chunk);
           Object.assign(decryptedMap, chunkResults);
@@ -1634,11 +1968,21 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardData> {
       .map((u) => {
         const createdAtMs = u.createdAt ? timestampToMs(u.createdAt) : 0;
         const updatedAtMs = u.updatedAt ? timestampToMs(u.updatedAt) : 0;
+        const lastActiveAtMs = u.lastActiveAt ? timestampToMs(u.lastActiveAt) : 0;
+        const vaultMeta = vaultMetaByUid.get(u.uid);
         return {
           ...u,
-          email: decryptedMap[u.uid] || null,
+          email: emailByUid.get(u.uid) || decryptedMap[u.uid] || null,
           emailMasked: maskedByUid.get(u.uid) || null,
-          phone: decryptedMap[`phone:${u.uid}`] || null,
+          phone: phoneByUid.get(u.uid) || decryptedMap[`phone:${u.uid}`] || null,
+          registrationIp: vaultMeta?.registrationIp || null,
+          currentIp: vaultMeta?.currentIp || null,
+          loginIps: vaultMeta?.loginIps || [],
+          lastIpUpdatedAtMs: vaultMeta?.lastIpUpdatedAtMs || 0,
+          lastIpUpdatedAtLabel: vaultMeta?.lastIpUpdatedAtMs
+            ? formatBnDate(new Date(vaultMeta.lastIpUpdatedAtMs))
+            : undefined,
+          lastActiveAtMs,
           createdAtMs,
           updatedAtMs,
           createdAtLabel: createdAtMs ? formatBnDate(new Date(createdAtMs)) : 'অজানা',
@@ -1646,7 +1990,151 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardData> {
         };
       })
       .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
-    const withdrawals = wdSnap.docs
+
+    const redeemCodes: RedeemCodeRecord[] = redeemCodesSnap.docs
+      .map((d) => {
+        const data = d.data();
+        const ms = timestampToMs(data.createdAt);
+        return {
+          id: d.id,
+          code: String(data.code || d.id),
+          amount: roundMoney(Number(data.amount || 0)),
+          maxUses: Math.trunc(Number(data.maxUses || 1)),
+          claimedCount: Math.trunc(Number(data.claimedCount || 0)),
+          active: data.active !== false,
+          note: typeof data.note === 'string' && data.note.trim() ? data.note.trim() : null,
+          createdBy: String(data.createdBy || ''),
+          createdAtMs: ms,
+          dateLabel: formatBnDate(new Date(ms)),
+        };
+      })
+      .sort((a, b) => b.createdAtMs - a.createdAtMs);
+
+    const redeemClaims: RedeemClaimRecord[] = redeemClaimsSnap.docs
+      .map((d) => {
+        const data = d.data();
+        const ms = timestampToMs(data.createdAt);
+        return {
+          id: d.id,
+          code: String(data.code || ''),
+          userId: String(data.userId || ''),
+          userName: String(data.userName || 'ব্যবহারকারী'),
+          amount: roundMoney(Number(data.amount || 0)),
+          receiptId: String(data.receiptId || ''),
+          receiptSignature: String(data.receiptSignature || ''),
+          createdAtMs: ms,
+          dateLabel: formatBnDate(new Date(ms)),
+        };
+      })
+      .sort((a, b) => b.createdAtMs - a.createdAtMs);
+
+    const userLookup = new Map<string, UserAccount>();
+    const userLookupByRefCode = new Map<string, UserAccount>();
+    for (const u of users) {
+      userLookup.set(u.uid, u);
+      if (u.refCode) {
+        userLookupByRefCode.set(u.refCode.trim().toUpperCase(), u);
+      }
+    }
+
+    const referralClaimsByUid = new Map<string, ReferralClaimRecord>();
+    for (const d of claimsSnap.docs) {
+      const mapped = mapReferralClaim(d.id, d.data() as Record<string, unknown>);
+      const referredUser = userLookup.get(mapped.referredUid);
+      referralClaimsByUid.set(mapped.referredUid, {
+        ...mapped,
+        referredName:
+          mapped.referredName !== 'আমন্ত্রিত বন্ধু'
+            ? mapped.referredName
+            : referredUser?.name || mapped.referredName,
+        referredEmailMasked:
+          mapped.referredEmailMasked !== '***'
+            ? mapped.referredEmailMasked
+            : referredUser?.emailMasked || '***',
+      });
+    }
+
+    // Backfill display & missing Firestore referralClaims docs for legacy referredBy users
+    const missingClaimUsers = users.filter(
+      (u) => Boolean(u.referredBy) && !referralClaimsByUid.has(u.uid)
+    );
+    if (missingClaimUsers.length > 0) {
+      await Promise.allSettled(
+        missingClaimUsers.slice(0, 20).map(async (u) => {
+          const code = String(u.referredBy || '').trim().toUpperCase();
+          if (!code) return;
+          const refOwner = userLookupByRefCode.get(code);
+          let referrerUid = refOwner && refOwner.uid !== u.uid ? refOwner.uid : '';
+          let codeExistsInDb = false;
+          try {
+            const codeSnap = await getDoc(doc(db, 'referralCodes', code));
+            if (codeSnap.exists()) {
+              codeExistsInDb = true;
+              const ownerId = String((codeSnap.data() as { ownerId?: string })?.ownerId || '');
+              if (ownerId && ownerId !== u.uid) {
+                referrerUid = ownerId;
+              }
+            }
+          } catch {
+            // Fall back to userLookupByRefCode
+          }
+          if (!referrerUid) return;
+
+          const maskedMail =
+            u.emailMasked || (u.email ? maskEmail(u.email) : '***');
+          const createdMs = u.createdAtMs || Date.now();
+          const minTasks = Math.max(1, Math.round(referralSettings.minTasks));
+          const displayItem: ReferralClaimRecord = {
+            id: u.uid,
+            referredUid: u.uid,
+            referrerUid,
+            refCode: code,
+            referredName: u.name || 'আমন্ত্রিত বন্ধু',
+            referredEmailMasked: maskedMail,
+            approvedTasksCount: 0,
+            amount: roundMoney(referralSettings.referrerBonus),
+            friendAmount: roundMoney(referralSettings.friendBonus),
+            minTasks,
+            qualified: false,
+            friendClaimed: false,
+            status: 'pending',
+            displayStatus: 'পেন্ডিং',
+            createdAtMs: createdMs,
+            dateLabel: formatBnDate(new Date(createdMs)),
+          };
+          referralClaimsByUid.set(u.uid, displayItem);
+
+          if (codeExistsInDb) {
+            try {
+              await setDoc(doc(db, 'referralClaims', u.uid), {
+                referredUid: u.uid,
+                referrerUid,
+                refCode: code,
+                referredName: displayItem.referredName,
+                referredEmailMasked: displayItem.referredEmailMasked,
+                approvedTasksCount: 0,
+                amount: displayItem.amount,
+                friendAmount: displayItem.friendAmount,
+                minTasks: displayItem.minTasks,
+                qualified: false,
+                friendClaimed: false,
+                status: 'pending',
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            } catch {
+              // Keep synthetic display even if backfill write is skipped
+            }
+          }
+        })
+      );
+    }
+
+    const referralClaims: ReferralClaimRecord[] = Array.from(referralClaimsByUid.values()).sort(
+      (a, b) => b.createdAtMs - a.createdAtMs
+    );
+
+    const withdrawals: WithdrawalRecord[] = wdSnap.docs
       .map((d) => {
         const data = d.data();
         const ms = timestampToMs(data.createdAt);
@@ -1654,11 +2142,16 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardData> {
         const fee = data.fee !== undefined ? Number(data.fee || 0) : 0;
         const totalAmount =
           data.totalAmount !== undefined ? Number(data.totalAmount || amount) : roundMoney(amount + fee);
+        const directNumber =
+          typeof data.accountNumber === 'string' && data.accountNumber.trim()
+            ? data.accountNumber.trim()
+            : decryptedMap[`wd:${d.id}`] || null;
         return {
           id: d.id,
           userId: data.userId,
           userName: String(data.userName || ''),
           method: data.method as PaymentMethod,
+          accountNumber: directNumber,
           maskedNumber: String(data.maskedNumber || '***'),
           encryptedAccount: String(data.encryptedAccount || ''),
           amount,
@@ -1677,11 +2170,38 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardData> {
       .map((d) => {
         const data = d.data();
         const ms = timestampToMs(data.createdAt);
+        let resolvedIdentifier =
+          typeof data.identifier === 'string' && data.identifier.trim() ? data.identifier.trim() : null;
+        let resolvedPassword =
+          typeof data.password === 'string' && data.password.trim() ? data.password.trim() : null;
+        let resolvedNote = typeof data.note === 'string' && data.note.trim() ? data.note.trim() : null;
+
+        if (!resolvedIdentifier) {
+          const decryptedRaw = decryptedMap[`sub:${d.id}`];
+          if (decryptedRaw) {
+            try {
+              const parsed = JSON.parse(decryptedRaw) as {
+                identifier?: string;
+                password?: string;
+                note?: string;
+              };
+              resolvedIdentifier = parsed.identifier ? String(parsed.identifier) : null;
+              resolvedPassword = parsed.password ? String(parsed.password) : null;
+              resolvedNote = parsed.note ? String(parsed.note) : null;
+            } catch {
+              resolvedIdentifier = decryptedRaw;
+            }
+          }
+        }
+
         return {
           id: d.id,
           userId: String(data.userId || ''),
           userName: String(data.userName || ''),
           platform: data.platform as AccountPlatform,
+          identifier: resolvedIdentifier,
+          password: resolvedPassword,
+          note: resolvedNote,
           maskedIdentifier: String(data.maskedIdentifier || '***'),
           encryptedCredentials: String(data.encryptedCredentials || ''),
           amount: Number(data.amount || 0),
@@ -1728,6 +2248,9 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardData> {
       withdrawals,
       recentTransactions,
       submissions,
+      referralClaims,
+      redeemCodes,
+      redeemClaims,
       accountSellSettings,
       referralSettings,
       withdrawalSettings,
@@ -1917,40 +2440,190 @@ export async function adminReviewAccountSubmission(
   submission: AccountSubmissionRecord,
   decision: 'এপ্রুভড' | 'রিজেক্টেড',
   adminNote?: string
-): Promise<void> {
+): Promise<{ referralActivated: boolean; referrerBonusPaid: number; friendBonusPaid: number }> {
   const cleanNote = adminNote?.trim() ? adminNote.trim().slice(0, 200) : null;
   const subRef = doc(db, 'accountSubmissions', submission.id);
   const userRef = doc(db, 'users', submission.userId);
+  const claimRef = doc(db, 'referralClaims', submission.userId);
+  const refSettingsRef = doc(db, 'taskSettings', 'referral_settings');
 
-  const approveReceipt =
-    decision === 'এপ্রুভড'
-      ? await signRewardReceipt({
-          action: 'account_approve',
-          amount: roundMoney(submission.amount),
-          platform: submission.platform,
-        })
-      : null;
-
-  try {
-    await runTransaction(db, async (tx) => {
-      const subSnap = await tx.get(subRef);
-      if (!subSnap.exists()) throw new Error('সাবমিশন পাওয়া যায়নি');
-      const currentSub = subSnap.data() as { status?: string; amount?: number; platform?: AccountPlatform; maskedIdentifier?: string };
-      if (currentSub.status !== 'পেন্ডিং') {
-        throw new Error('এই সাবমিশনটি ইতিমধ্যেই রিভিউ করা হয়েছে');
-      }
-
-      if (decision === 'রিজেক্টেড') {
+  if (decision === 'রিজেক্টেড') {
+    try {
+      await runTransaction(db, async (tx) => {
+        const subSnap = await tx.get(subRef);
+        if (!subSnap.exists()) throw new Error('সাবমিশন পাওয়া যায়নি');
+        const currentSub = subSnap.data() as { status?: string };
+        if (currentSub.status !== 'পেন্ডিং') {
+          throw new Error('এই সাবমিশনটি ইতিমধ্যেই রিভিউ করা হয়েছে');
+        }
         tx.update(subRef, {
           status: 'রিজেক্টেড',
           adminNote: cleanNote,
           updatedAt: serverTimestamp(),
         });
-        return;
+      });
+      void notifyTelegramEvent({
+        type: 'account_approved',
+        targetUid: submission.userId,
+        userName: submission.userName,
+        platform: submission.platform,
+        maskedIdentifier: submission.maskedIdentifier,
+        amount: roundMoney(submission.amount),
+        status: decision,
+        note: cleanNote || undefined,
+      });
+      return { referralActivated: false, referrerBonusPaid: 0, friendBonusPaid: 0 };
+    } catch (err) {
+      if (err instanceof Error && (err.message.includes('ইতিমধ্যেই রিভিউ') || err.message.includes('পাওয়া যায়নি'))) {
+        throw err;
+      }
+      handleFirestoreError(err, OperationType.WRITE, `accountSubmissions/${submission.id}`);
+    }
+  }
+
+  const [approveReceipt, claimPreSnap, userPreSnap, liveRefCfg] = await Promise.all([
+    signRewardReceipt({
+      action: 'account_approve',
+      amount: roundMoney(submission.amount),
+      platform: submission.platform,
+    }),
+    getDoc(claimRef).catch(() => null),
+    getDoc(userRef).catch(() => null),
+    fetchReferralSettings(),
+  ]);
+
+  let preSignedRefAmount = 0;
+  let preSignedFriendAmount = 0;
+  let referrerReceipt: Awaited<ReturnType<typeof signRewardReceipt>> | null = null;
+  let friendReceipt: Awaited<ReturnType<typeof signRewardReceipt>> | null = null;
+
+  let preExistingClaimData: Record<string, unknown> | null =
+    claimPreSnap && claimPreSnap.exists() ? (claimPreSnap.data() as Record<string, unknown>) : null;
+  let backfillRefCode: string | null = null;
+
+  if (!preExistingClaimData && userPreSnap && userPreSnap.exists()) {
+    const uPre = userPreSnap.data() as Partial<UserAccount>;
+    const rawRef = uPre.referredBy ? String(uPre.referredBy).trim().toUpperCase() : '';
+    if (rawRef) {
+      backfillRefCode = rawRef;
+      preExistingClaimData = {
+        referredUid: submission.userId,
+        approvedTasksCount: 0,
+        status: 'pending',
+        qualified: false,
+      };
+    }
+  }
+
+  if (preExistingClaimData) {
+    const preClaim = mapReferralClaim(submission.userId, preExistingClaimData);
+    if (preClaim.status === 'pending' && !preClaim.qualified) {
+      const preProgress = evaluateReferralTaskProgress(preClaim.approvedTasksCount, liveRefCfg.minTasks);
+      if (preProgress.justQualified) {
+        preSignedRefAmount = roundMoney(liveRefCfg.referrerBonus);
+        preSignedFriendAmount = roundMoney(liveRefCfg.friendBonus);
+        const [rRec, fRec] = await Promise.all([
+          signRewardReceipt({ action: 'referral', amount: preSignedRefAmount }),
+          preSignedFriendAmount > 0
+            ? signRewardReceipt({ action: 'referral_friend', amount: preSignedFriendAmount })
+            : Promise.resolve(null),
+        ]);
+        referrerReceipt = rRec;
+        friendReceipt = fRec;
+      }
+    }
+  }
+
+  try {
+    const reviewResult = await runTransaction(db, async (tx) => {
+      const [subSnap, userSnap, claimSnap, refCfgSnap] = await Promise.all([
+        tx.get(subRef),
+        tx.get(userRef),
+        tx.get(claimRef),
+        tx.get(refSettingsRef),
+      ]);
+      if (!subSnap.exists()) throw new Error('সাবমিশন পাওয়া যায়নি');
+      const currentSub = subSnap.data() as {
+        status?: string;
+        amount?: number;
+        platform?: AccountPlatform;
+        maskedIdentifier?: string;
+      };
+      if (currentSub.status !== 'পেন্ডিং') {
+        throw new Error('এই সাবমিশনটি ইতিমধ্যেই রিভিউ করা হয়েছে');
       }
 
+      const userAccount = userSnap.exists() ? (userSnap.data() as UserAccount) : null;
+      let rawClaim = claimSnap.exists() ? (claimSnap.data() as Record<string, unknown>) : null;
+      let needsClaimCreate = false;
+
+      if (!rawClaim && (backfillRefCode || userAccount?.referredBy)) {
+        const lookupRefCode = String(userAccount?.referredBy || backfillRefCode || '')
+          .trim()
+          .toUpperCase();
+        if (lookupRefCode) {
+          const codeSnap = await tx.get(doc(db, 'referralCodes', lookupRefCode));
+          const vaultSnap = await tx.get(doc(db, 'users', submission.userId, 'private', 'vault')).catch(() => null);
+          if (codeSnap.exists()) {
+            const ownerId = String((codeSnap.data() as { ownerId?: string })?.ownerId || '');
+            if (ownerId && ownerId !== submission.userId) {
+              const maskedEmail =
+                vaultSnap && vaultSnap.exists()
+                  ? String((vaultSnap.data() as Partial<UserPrivateVault>).emailMasked || '***')
+                  : '***';
+              needsClaimCreate = true;
+              rawClaim = {
+                referredUid: submission.userId,
+                referrerUid: ownerId,
+                refCode: lookupRefCode,
+                referredName: userAccount?.name || submission.userName,
+                referredEmailMasked: maskedEmail,
+                approvedTasksCount: 0,
+                qualified: false,
+                friendClaimed: false,
+                status: 'pending',
+              };
+            }
+          }
+        }
+      }
+
+      const referrerUid = rawClaim ? String(rawClaim.referrerUid || '') : '';
+      const referrerRef = referrerUid && referrerUid !== submission.userId ? doc(db, 'users', referrerUid) : null;
+      const referrerSnap = referrerRef ? await tx.get(referrerRef) : null;
+
+      const liveCfg = refCfgSnap.exists()
+        ? parseReferralSettings(refCfgSnap.data() as Record<string, unknown>)
+        : { ...DEFAULT_REFERRAL_SETTINGS };
+
       const creditAmount = roundMoney(Number(currentSub.amount || submission.amount));
-      const userSnap = await tx.get(userRef);
+      const today = todayKey();
+      const hasPendingClaim =
+        Boolean(rawClaim) && rawClaim?.status === 'pending' && rawClaim?.qualified !== true;
+
+      let progress: ReturnType<typeof evaluateReferralTaskProgress> | null = null;
+      let activatesNow = false;
+      let refBonus = 0;
+      let friendBonus = 0;
+
+      if (hasPendingClaim && rawClaim) {
+        progress = evaluateReferralTaskProgress(
+          Number(rawClaim.approvedTasksCount || 0),
+          liveCfg.minTasks
+        );
+        activatesNow = progress.justQualified;
+        refBonus = roundMoney(liveCfg.referrerBonus);
+        friendBonus = roundMoney(liveCfg.friendBonus);
+
+        if (activatesNow) {
+          if (!referrerReceipt || preSignedRefAmount !== refBonus) {
+            throw new Error('রেফারেল সেটিংস আপডেট হয়েছে, অনুগ্রহ করে পুনরায় চেষ্টা করুন');
+          }
+          if (friendBonus > 0 && (!friendReceipt || preSignedFriendAmount !== friendBonus)) {
+            throw new Error('রেফারেল সেটিংস আপডেট হয়েছে, অনুগ্রহ করে পুনরায় চেষ্টা করুন');
+          }
+        }
+      }
 
       tx.update(subRef, {
         status: 'এপ্রুভড',
@@ -1958,11 +2631,27 @@ export async function adminReviewAccountSubmission(
         updatedAt: serverTimestamp(),
       });
 
-      if (userSnap.exists() && approveReceipt) {
-        const u = userSnap.data() as UserAccount;
-        const today = todayKey();
-        const nextWallet = computeNextWalletState(u.balance, u.totalEarned, creditAmount);
-        const dailyEarn = addMoney(u.dailyDate === today ? Number(u.dailyTodayEarn || 0) : 0, creditAmount);
+      const friendCredit =
+        activatesNow &&
+        friendBonus > 0 &&
+        !rawClaim?.friendClaimed &&
+        friendReceipt &&
+        userAccount &&
+        !userAccount.suspended
+          ? friendBonus
+          : 0;
+
+      if (userAccount) {
+        const totalUserCredit = addMoney(creditAmount, friendCredit);
+        const nextWallet = computeNextWalletState(
+          userAccount.balance,
+          userAccount.totalEarned,
+          totalUserCredit
+        );
+        const dailyEarn = addMoney(
+          userAccount.dailyDate === today ? Number(userAccount.dailyTodayEarn || 0) : 0,
+          creditAmount
+        );
         tx.update(userRef, {
           balance: nextWallet.balance,
           totalEarned: nextWallet.totalEarned,
@@ -1982,8 +2671,125 @@ export async function adminReviewAccountSubmission(
           receiptSignature: approveReceipt.receiptSignature,
           createdAt: serverTimestamp(),
         });
+        if (friendCredit > 0 && friendReceipt) {
+          tx.set(doc(db, 'users', submission.userId, 'transactions', makeDocId('tx')), {
+            userId: submission.userId,
+            type: 'in',
+            amount: friendCredit,
+            title: 'রেফারেল স্বাগত বোনাস',
+            icon: '🎁',
+            receiptId: friendReceipt.receiptId,
+            receiptSignature: friendReceipt.receiptSignature,
+            createdAt: serverTimestamp(),
+          });
+        }
       }
+
+      let referrerBonusPaid = 0;
+      let referrerMeta: { name: string; refCode: string; balance: number } | null = null;
+
+      if (hasPendingClaim && progress && rawClaim) {
+        if (activatesNow && referrerReceipt) {
+          const refAccount =
+            referrerSnap && referrerSnap.exists() ? (referrerSnap.data() as UserAccount) : null;
+          const canPayReferrer = Boolean(referrerRef && refAccount && !refAccount.suspended);
+          if (needsClaimCreate) {
+            tx.set(claimRef, {
+              referredUid: submission.userId,
+              referrerUid,
+              refCode: String(rawClaim.refCode || ''),
+              referredName: String(rawClaim.referredName || submission.userName),
+              referredEmailMasked: String(rawClaim.referredEmailMasked || '***'),
+              approvedTasksCount: progress.nextCount,
+              minTasks: progress.requiredTasks,
+              amount: refBonus,
+              friendAmount: friendBonus,
+              qualified: true,
+              friendClaimed: friendCredit > 0,
+              status: canPayReferrer ? 'claimed' : 'pending',
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            tx.update(claimRef, {
+              approvedTasksCount: progress.nextCount,
+              minTasks: progress.requiredTasks,
+              amount: refBonus,
+              friendAmount: friendBonus,
+              qualified: true,
+              friendClaimed: friendCredit > 0,
+              status: canPayReferrer ? 'claimed' : 'pending',
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          if (canPayReferrer && referrerRef && refAccount) {
+            const nextRefWallet = computeNextWalletState(
+              refAccount.balance,
+              refAccount.totalEarned,
+              refBonus
+            );
+            tx.update(referrerRef, {
+              balance: nextRefWallet.balance,
+              totalEarned: nextRefWallet.totalEarned,
+              referrals: Number(refAccount.referrals || 0) + 1,
+              refEarned: addMoney(refAccount.refEarned || 0, refBonus),
+              updatedAt: serverTimestamp(),
+            });
+            const referredLabel = String(rawClaim.referredName || submission.userName || 'বন্ধু');
+            tx.set(doc(db, 'users', referrerUid, 'transactions', makeDocId('tx')), {
+              userId: referrerUid,
+              type: 'in',
+              amount: refBonus,
+              title: `রেফারেল বোনাস (${referredLabel})`.slice(0, 120),
+              icon: '🤝',
+              receiptId: referrerReceipt.receiptId,
+              receiptSignature: referrerReceipt.receiptSignature,
+              createdAt: serverTimestamp(),
+            });
+            referrerBonusPaid = refBonus;
+            referrerMeta = {
+              name: refAccount.name,
+              refCode: refAccount.refCode,
+              balance: nextRefWallet.balance,
+            };
+          }
+        } else if (needsClaimCreate) {
+          tx.set(claimRef, {
+            referredUid: submission.userId,
+            referrerUid,
+            refCode: String(rawClaim.refCode || ''),
+            referredName: String(rawClaim.referredName || submission.userName),
+            referredEmailMasked: String(rawClaim.referredEmailMasked || '***'),
+            approvedTasksCount: progress.nextCount,
+            minTasks: progress.requiredTasks,
+            amount: refBonus,
+            friendAmount: friendBonus,
+            qualified: false,
+            friendClaimed: false,
+            status: 'pending',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          tx.update(claimRef, {
+            approvedTasksCount: progress.nextCount,
+            minTasks: progress.requiredTasks,
+            amount: refBonus,
+            friendAmount: friendBonus,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      return {
+        referralActivated: activatesNow,
+        referrerBonusPaid,
+        friendBonusPaid: friendCredit,
+        referrerMeta,
+      };
     });
+
     void notifyTelegramEvent({
       type: 'account_approved',
       targetUid: submission.userId,
@@ -1994,8 +2800,30 @@ export async function adminReviewAccountSubmission(
       status: decision,
       note: cleanNote || undefined,
     });
+
+    if (reviewResult.referrerBonusPaid > 0 && reviewResult.referrerMeta) {
+      void notifyTelegramEvent({
+        type: 'referral_bonus',
+        userName: reviewResult.referrerMeta.name,
+        refCode: reviewResult.referrerMeta.refCode,
+        count: 1,
+        amount: reviewResult.referrerBonusPaid,
+        balance: reviewResult.referrerMeta.balance,
+      });
+    }
+
+    return {
+      referralActivated: reviewResult.referralActivated,
+      referrerBonusPaid: reviewResult.referrerBonusPaid,
+      friendBonusPaid: reviewResult.friendBonusPaid,
+    };
   } catch (err) {
-    if (err instanceof Error && (err.message.includes('ইতিমধ্যেই রিভিউ') || err.message.includes('পাওয়া যায়নি'))) {
+    if (
+      err instanceof Error &&
+      (err.message.includes('ইতিমধ্যেই রিভিউ') ||
+        err.message.includes('পাওয়া যায়নি') ||
+        err.message.includes('সেটিংস আপডেট হয়েছে'))
+    ) {
       throw err;
     }
     handleFirestoreError(err, OperationType.WRITE, `accountSubmissions/${submission.id}`);
@@ -2268,3 +3096,425 @@ export async function markSupportThreadRead(
     // Silent read-receipt error ignored
   }
 }
+
+// ===== Presence Heartbeat & Client IP Tracking =====
+
+export async function syncUserPresence(uid: string, isOnline: boolean): Promise<void> {
+  try {
+    if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+    await updateDoc(doc(db, 'users', uid), {
+      isOnline,
+      lastActiveAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Strictly non-blocking presence heartbeat
+  }
+}
+
+export async function syncUserNetworkIp(uid: string): Promise<string | null> {
+  try {
+    if (!auth.currentUser || auth.currentUser.uid !== uid) return null;
+    const net = await fetchClientNetworkInfo();
+    const resolvedIp = net?.ip && net.ip !== 'unknown' ? net.ip.trim().slice(0, 64) : null;
+    if (!resolvedIp) return null;
+
+    const vaultRef = doc(db, 'users', uid, 'private', 'vault');
+    const vSnap = await getDoc(vaultRef);
+    if (!vSnap.exists()) return resolvedIp;
+
+    const existingVault = vSnap.data() as Partial<UserPrivateVault>;
+    const existingIps = Array.isArray(existingVault.loginIps) ? existingVault.loginIps : [];
+    const nextIps = mergeDistinctLoginIp(existingIps, resolvedIp, 30);
+    const sameList =
+      nextIps.length === existingIps.length &&
+      nextIps.every((val, idx) => val === existingIps[idx]);
+
+    if (existingVault.currentIp === resolvedIp && sameList) {
+      return resolvedIp;
+    }
+
+    await updateDoc(vaultRef, {
+      currentIp: resolvedIp,
+      loginIps: nextIps,
+      lastIpUpdatedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return resolvedIp;
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeAdminUsersLive(
+  onUsers: (liveByUid: Map<string, { isOnline: boolean; lastActiveAtMs: number; balance?: number; totalEarned?: number; referrals?: number; suspended?: boolean }>) => void
+): Unsubscribe {
+  return onSnapshot(
+    query(collection(db, 'users'), limit(300)),
+    (snap) => {
+      const map = new Map<
+        string,
+        {
+          isOnline: boolean;
+          lastActiveAtMs: number;
+          balance?: number;
+          totalEarned?: number;
+          referrals?: number;
+          suspended?: boolean;
+        }
+      >();
+      snap.docs.forEach((d) => {
+        const data = d.data();
+        const uid = String(data.uid || d.id);
+        map.set(uid, {
+          isOnline: data.isOnline !== false,
+          lastActiveAtMs: data.lastActiveAt ? timestampToMs(data.lastActiveAt) : 0,
+          balance: typeof data.balance === 'number' ? data.balance : undefined,
+          totalEarned: typeof data.totalEarned === 'number' ? data.totalEarned : undefined,
+          referrals: typeof data.referrals === 'number' ? data.referrals : undefined,
+          suspended: typeof data.suspended === 'boolean' ? data.suspended : undefined,
+        });
+      });
+      onUsers(map);
+    },
+    () => {
+      // Ignore transient listener errors
+    }
+  );
+}
+
+export function subscribeUserPrivateVault(
+  uid: string,
+  onVault: (vault: {
+    registrationIp: string | null;
+    currentIp: string | null;
+    loginIps: string[];
+    lastIpUpdatedAtLabel?: string;
+    email?: string | null;
+    phone?: string | null;
+  }) => void
+): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'users', uid, 'private', 'vault'),
+    (snap) => {
+      if (!snap.exists()) return;
+      const v = snap.data() as Partial<UserPrivateVault>;
+      const ipMs = v.lastIpUpdatedAt ? timestampToMs(v.lastIpUpdatedAt) : 0;
+      onVault({
+        registrationIp: typeof v.registrationIp === 'string' && v.registrationIp.trim() ? v.registrationIp.trim() : null,
+        currentIp: typeof v.currentIp === 'string' && v.currentIp.trim() ? v.currentIp.trim() : null,
+        loginIps: Array.isArray(v.loginIps)
+          ? v.loginIps.filter((ip): ip is string => typeof ip === 'string' && ip.trim().length > 0)
+          : [],
+        lastIpUpdatedAtLabel: ipMs ? formatBnDate(new Date(ipMs)) : undefined,
+        email: typeof v.email === 'string' ? v.email : null,
+        phone: typeof v.phone === 'string' ? v.phone : null,
+      });
+    },
+    () => {
+      // Non-fatal
+    }
+  );
+}
+
+// ===== Redeem Codes (User Claim & Admin Management) =====
+
+export async function fetchUserRedeemClaims(uid: string): Promise<RedeemClaimRecord[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'redeemClaims'), where('userId', '==', uid), limit(50))
+    );
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        const ms = timestampToMs(data.createdAt);
+        return {
+          id: d.id,
+          code: String(data.code || ''),
+          userId: String(data.userId || uid),
+          userName: String(data.userName || ''),
+          amount: roundMoney(Number(data.amount || 0)),
+          receiptId: String(data.receiptId || ''),
+          receiptSignature: String(data.receiptSignature || ''),
+          createdAtMs: ms,
+          dateLabel: formatBnDate(new Date(ms)),
+        };
+      })
+      .sort((a, b) => b.createdAtMs - a.createdAtMs);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'redeemClaims');
+  }
+}
+
+export async function redeemPromoCode(
+  uid: string,
+  account: UserAccount,
+  rawCode: string
+): Promise<{ code: string; amount: number }> {
+  const code = normalizeRedeemCodeInput(rawCode);
+  if (!isValidRedeemCodeFormat(code)) {
+    throw new Error('সঠিক রিডিম কোড লিখুন (কমপক্ষে ৩ অক্ষর)');
+  }
+
+  return enqueueWalletOp(uid, async () => {
+    const codeRef = doc(db, 'redeemCodes', code);
+    const claimId = `${code}_${uid}`;
+    const claimRef = doc(db, 'redeemClaims', claimId);
+    const userRef = doc(db, 'users', uid);
+
+    let preCodeSnap;
+    let preClaimSnap;
+    try {
+      preCodeSnap = await getDocFromServer(codeRef);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.GET, `redeemCodes/${code}`);
+    }
+    try {
+      preClaimSnap = await getDocFromServer(claimRef);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.GET, `redeemClaims/${claimId}`);
+    }
+
+    if (!preCodeSnap.exists()) {
+      throw new Error('রিডিম কোডটি সঠিক নয় বা মেয়াদ শেষ হয়ে গেছে');
+    }
+    const preData = preCodeSnap.data() as {
+      amount?: number;
+      maxUses?: number;
+      claimedCount?: number;
+      active?: boolean;
+    };
+    if (preData.active === false) {
+      throw new Error('এই রিডিম কোডটি বর্তমানে বন্ধ রাখা হয়েছে');
+    }
+    if (preClaimSnap.exists()) {
+      throw new Error('আপনি ইতিমধ্যেই এই রিডিম কোডটি একবার ক্লেইম করেছেন');
+    }
+    if (Number(preData.claimedCount || 0) >= Number(preData.maxUses || 0)) {
+      throw new Error('দুঃখিত, এই রিডিম কোডের ক্লেইম লিমিট পূর্ণ হয়ে গেছে');
+    }
+
+    const expectedAmount = roundMoney(Number(preData.amount || 0));
+    if (!Number.isFinite(expectedAmount) || expectedAmount < 0.05) {
+      throw new Error('রিডিম কোডের বোনাস তথ্য সঠিক নয়');
+    }
+
+    const today = todayKey();
+    const resolvedEmail = auth.currentUser?.email || account.email || `${uid}@takadear.app`;
+    try {
+      await repairLegacyUserDocIfNeeded(userRef, uid, resolvedEmail, today, account.name);
+    } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+      }
+    }
+
+    const receipt = await signRewardReceipt({
+      action: 'redeem_code',
+      amount: expectedAmount,
+    });
+
+    let lastLiveUserRaw: Record<string, unknown> | null = null;
+    try {
+      const txResult = await runTransaction(db, async (tx) => {
+        const [liveCodeSnap, liveClaimSnap, liveUserSnap] = await Promise.all([
+          tx.get(codeRef),
+          tx.get(claimRef),
+          tx.get(userRef),
+        ]);
+
+        if (!liveCodeSnap.exists()) {
+          throw new Error('রিডিম কোডটি সঠিক নয় বা মুছে ফেলা হয়েছে');
+        }
+        const liveCode = liveCodeSnap.data() as {
+          amount?: number;
+          maxUses?: number;
+          claimedCount?: number;
+          active?: boolean;
+        };
+        if (liveCode.active === false) {
+          throw new Error('এই রিডিম কোডটি বর্তমানে বন্ধ রাখা হয়েছে');
+        }
+        if (liveClaimSnap.exists()) {
+          throw new Error('আপনি ইতিমধ্যেই এই রিডিম কোডটি একবার ক্লেইম করেছেন');
+        }
+        const currentClaimed = Math.trunc(Number(liveCode.claimedCount || 0));
+        const maxUses = Math.trunc(Number(liveCode.maxUses || 0));
+        if (currentClaimed >= maxUses) {
+          throw new Error('দুঃখিত, এই রিডিম কোডের ক্লেইম লিমিট পূর্ণ হয়ে গেছে');
+        }
+        if (!liveUserSnap.exists()) {
+          throw new Error('ব্যবহারকারীর অ্যাকাউন্ট পাওয়া যায়নি');
+        }
+
+        lastLiveUserRaw = liveUserSnap.data() as Record<string, unknown>;
+        const liveUser = lastLiveUserRaw as unknown as UserAccount;
+        if (liveUser.suspended) {
+          throw new Error('সাসপেন্ডেড অ্যাকাউন্টে রিডিম কোড ব্যবহার করা যাবে না');
+        }
+
+        const liveAmount = roundMoney(Number(liveCode.amount || expectedAmount));
+        if (liveAmount !== expectedAmount) {
+          throw new Error('রিডিম কোডের বোনাস আপডেট হয়েছে, অনুগ্রহ করে আবার চেষ্টা করুন');
+        }
+
+        const baseDailyTodayEarn =
+          liveUser.dailyDate === today ? Number(liveUser.dailyTodayEarn || 0) : 0;
+        const creditState = computeRewardCreditState(
+          liveUser.balance,
+          liveUser.totalEarned,
+          baseDailyTodayEarn,
+          liveAmount
+        );
+
+        tx.update(codeRef, {
+          claimedCount: currentClaimed + 1,
+          updatedAt: serverTimestamp(),
+        });
+
+        tx.set(claimRef, {
+          code,
+          userId: uid,
+          userName: (liveUser.name || account.name || 'ব্যবহারকারী').trim().slice(0, 80) || 'ব্যবহারকারী',
+          amount: liveAmount,
+          receiptId: receipt.receiptId,
+          receiptSignature: receipt.receiptSignature,
+          createdAt: serverTimestamp(),
+        });
+
+        tx.update(userRef, {
+          balance: creditState.balance,
+          totalEarned: creditState.totalEarned,
+          dailyDate: today,
+          dailyTodayEarn: creditState.dailyTodayEarn,
+          lastRedeemCode: code,
+          updatedAt: serverTimestamp(),
+        });
+
+        tx.set(doc(db, 'users', uid, 'transactions', makeDocId('tx')), {
+          userId: uid,
+          type: 'in',
+          amount: liveAmount,
+          title: `রিডিম কোড বোনাস (${code})`.slice(0, 120),
+          icon: '🎟️',
+          receiptId: receipt.receiptId,
+          receiptSignature: receipt.receiptSignature,
+          createdAt: serverTimestamp(),
+        });
+
+        return { code, amount: liveAmount };
+      });
+
+      return txResult;
+    } catch (err) {
+      if (
+        err instanceof Error &&
+        (err.message.includes('রিডিম কোড') ||
+          err.message.includes('ক্লেইম') ||
+          err.message.includes('সাসপেন্ডেড') ||
+          err.message.includes('পাওয়া যায়নি'))
+      ) {
+        throw err;
+      }
+      if (isPermissionDeniedError(err)) {
+        logUserRuleDiagnostic('redeemPromoCode', uid, lastLiveUserRaw, {
+          code,
+          claimId,
+          expectedAmount,
+        });
+      }
+      handleFirestoreError(err, OperationType.WRITE, `redeemClaims/${claimId}`);
+    }
+  });
+}
+
+export async function adminCreateRedeemCode(params: {
+  adminUid: string;
+  code: string;
+  amount: number;
+  maxUses: number;
+  note?: string;
+}): Promise<RedeemCodeRecord> {
+  const errMsg = validateRedeemCodeConfig(params);
+  if (errMsg) {
+    throw new Error(errMsg);
+  }
+  const code = normalizeRedeemCodeInput(params.code);
+  const amount = roundMoney(Number(params.amount));
+  const maxUses = Math.trunc(Number(params.maxUses));
+  const note = params.note?.trim() ? params.note.trim().slice(0, 200) : null;
+
+  const codeRef = doc(db, 'redeemCodes', code);
+  try {
+    const existingSnap = await getDocFromServer(codeRef);
+    if (existingSnap.exists()) {
+      throw new Error('এই রিডিম কোডটি ইতিমধ্যেই তৈরি করা আছে, অন্য কোড ব্যবহার করুন');
+    }
+    await setDoc(codeRef, {
+      code,
+      amount,
+      maxUses,
+      claimedCount: 0,
+      active: true,
+      note,
+      createdBy: params.adminUid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    const now = Date.now();
+    return {
+      id: code,
+      code,
+      amount,
+      maxUses,
+      claimedCount: 0,
+      active: true,
+      note,
+      createdBy: params.adminUid,
+      createdAtMs: now,
+      dateLabel: formatBnDate(new Date(now)),
+    };
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('ইতিমধ্যেই তৈরি')) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.CREATE, `redeemCodes/${code}`);
+  }
+}
+
+export async function adminUpdateRedeemCode(
+  codeId: string,
+  patch: { amount: number; maxUses: number; active: boolean; note?: string | null }
+): Promise<void> {
+  const cleanAmount = roundMoney(Number(patch.amount));
+  const cleanMaxUses = Math.trunc(Number(patch.maxUses));
+  const cleanNote = patch.note?.trim() ? patch.note.trim().slice(0, 200) : null;
+  if (!Number.isFinite(cleanAmount) || cleanAmount < 0.05 || cleanAmount > 100000) {
+    throw new Error('সঠিক বোনাস অ্যামাউন্ট লিখুন');
+  }
+  if (!Number.isInteger(cleanMaxUses) || cleanMaxUses < 1 || cleanMaxUses > 100000) {
+    throw new Error('সঠিক ক্লেইম লিমিট লিখুন');
+  }
+  try {
+    await updateDoc(doc(db, 'redeemCodes', codeId), {
+      amount: cleanAmount,
+      maxUses: cleanMaxUses,
+      active: Boolean(patch.active),
+      note: cleanNote,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `redeemCodes/${codeId}`);
+  }
+}
+
+export async function adminDeleteRedeemCode(codeId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'redeemCodes', codeId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `redeemCodes/${codeId}`);
+  }
+}
+
+export { generateRandomRedeemCode } from '../utils/takadearLogic';
+

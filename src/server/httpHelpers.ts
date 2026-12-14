@@ -106,3 +106,56 @@ export function buildCorsMiddleware(allowedOrigins: readonly string[] = parseAll
     next();
   };
 }
+
+export function normalizeIpCandidate(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  let candidate = raw.trim();
+  if (!candidate) return null;
+
+  // Handle X-Forwarded-For comma-separated chain (first entry is client IP)
+  if (candidate.includes(',')) {
+    candidate = candidate.split(',')[0]?.trim() || '';
+  }
+  if (!candidate) return null;
+
+  // Strip IPv6 brackets e.g. [2001:db8::1]:443
+  if (candidate.startsWith('[')) {
+    const closeIdx = candidate.indexOf(']');
+    if (closeIdx > 1) {
+      candidate = candidate.slice(1, closeIdx);
+    }
+  } else if (/^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(candidate)) {
+    // Strip IPv4 :port suffix
+    candidate = candidate.split(':')[0] || candidate;
+  }
+
+  // Strip IPv6-mapped IPv4 prefix
+  if (candidate.toLowerCase().startsWith('::ffff:')) {
+    candidate = candidate.slice(7);
+  }
+
+  if (candidate.length < 3 || candidate.length > 64) return null;
+  if (!/^[a-fA-F0-9:.]+$/.test(candidate)) return null;
+  return candidate;
+}
+
+export function extractClientIp(
+  headers: Record<string, string | string[] | undefined>,
+  fallbackIp?: string | null
+): string {
+  const headerOrder = [
+    headers['cf-connecting-ip'],
+    headers['true-client-ip'],
+    headers['x-real-ip'],
+    headers['x-forwarded-for'],
+  ];
+
+  for (const val of headerOrder) {
+    const first = Array.isArray(val) ? val[0] : val;
+    const normalized = normalizeIpCandidate(first);
+    if (normalized) return normalized;
+  }
+
+  return normalizeIpCandidate(fallbackIp) || 'unknown';
+}
+

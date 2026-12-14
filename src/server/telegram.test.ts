@@ -80,6 +80,24 @@ test('formatTelegramNotification builds clear Bengali HTML messages for all key 
   assert.match(support, /ka\*\*\*m@gmail\.com/);
   assert.match(support, /দয়া করে &lt;help&gt; করুন/);
   assert.match(support, /…<\/blockquote>/);
+
+  const adWatch = formatTelegramNotification(
+    { type: 'ad_watch', uid: 'u_1', userName: 'রহিম', count: 5, amount: 0.1, balance: 12.5 },
+    fixedDate
+  );
+  assert.match(adWatch, /অ্যাড দেখে আয়/);
+  assert.match(adWatch, /5টি/);
+  assert.match(adWatch, /\+৳0\.10/);
+  assert.match(adWatch, /৳12\.50/);
+
+  const adValidation = validateTelegramNotificationBody({
+    type: 'ad_watch',
+    userName: 'রহিম',
+    count: 5,
+    amount: 0.1,
+    balance: 12.5,
+  });
+  assert.equal(adValidation.ok, true);
 });
 
 test('sendTelegramNotification skips when unconfigured and posts JSON payload when configured', async () => {

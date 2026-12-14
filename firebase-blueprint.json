@@ -89,6 +89,17 @@
           "type": "string",
           "format": "date-time"
         },
+        "isOnline": {
+          "type": "boolean"
+        },
+        "lastActiveAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastRedeemCode": {
+          "type": "string",
+          "maxLength": 32
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -129,6 +140,15 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 32
+        },
         "emailMasked": {
           "type": "string",
           "minLength": 3,
@@ -151,6 +171,22 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 16
+        },
+        "registrationIp": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "currentIp": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "loginIps": {
+          "type": "array",
+          "description": "Distinct IP addresses used to log in (max 30)."
+        },
+        "lastIpUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
         },
         "updatedAt": {
           "type": "string",
@@ -281,6 +317,11 @@
           "type": "string",
           "enum": ["bKash", "Nagad", "Rocket"]
         },
+        "accountNumber": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 20
+        },
         "maskedNumber": {
           "type": "string",
           "minLength": 6,
@@ -363,7 +404,7 @@
     },
     "ReferralClaim": {
       "title": "ReferralClaim",
-      "description": "Atomic referral reward claim created by invitee and claimed by referrer.",
+      "description": "Atomic referral record created on signup and activated once admin approves the required number of submitted tasks.",
       "type": "object",
       "properties": {
         "referredUid": {
@@ -383,6 +424,19 @@
           "minLength": 4,
           "maxLength": 24,
           "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "referredName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "referredEmailMasked": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "approvedTasksCount": {
+          "type": "integer"
         },
         "amount": {
           "type": "number"
@@ -412,7 +466,18 @@
           "format": "date-time"
         }
       },
-      "required": ["referredUid", "referrerUid", "refCode", "amount", "status", "createdAt", "updatedAt"]
+      "required": [
+        "referredUid",
+        "referrerUid",
+        "refCode",
+        "referredName",
+        "referredEmailMasked",
+        "approvedTasksCount",
+        "amount",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     },
     "AdminRecord": {
       "title": "AdminRecord",
@@ -529,6 +594,20 @@
         "platform": {
           "type": "string",
           "enum": ["gmail", "facebook"]
+        },
+        "identifier": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "password": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 1000
         },
         "maskedIdentifier": {
           "type": "string",
@@ -691,6 +770,109 @@
         "createdAt"
       ]
     },
+    "RedeemCode": {
+      "title": "RedeemCode",
+      "description": "Admin-created promo redeem code with fixed BDT reward and usage limit.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "amount": {
+          "type": "number"
+        },
+        "maxUses": {
+          "type": "integer"
+        },
+        "claimedCount": {
+          "type": "integer"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "code",
+        "amount",
+        "maxUses",
+        "claimedCount",
+        "active",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RedeemClaim": {
+      "title": "RedeemClaim",
+      "description": "Immutable per-user redeem claim preventing duplicate claims per code.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "amount": {
+          "type": "number"
+        },
+        "receiptId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64
+        },
+        "receiptSignature": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "code",
+        "userId",
+        "userName",
+        "amount",
+        "receiptId",
+        "receiptSignature",
+        "createdAt"
+      ]
+    },
     "ConnectionProbe": {
       "title": "ConnectionProbe",
       "description": "Server connection verification document.",
@@ -710,7 +892,7 @@
     },
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/UserPrivateVault" },
-      "description": "AES-256-GCM encrypted PII vault for the user."
+      "description": "AES-256-GCM encrypted PII vault and IP audit logs for the user."
     },
     "/users/{userId}/transactions/{txId}": {
       "schema": { "$ref": "#/entities/TransactionRecord" },
@@ -731,6 +913,14 @@
     "/referralClaims/{claimId}": {
       "schema": { "$ref": "#/entities/ReferralClaim" },
       "description": "Atomic referral reward claims between invitee and referrer."
+    },
+    "/redeemCodes/{codeId}": {
+      "schema": { "$ref": "#/entities/RedeemCode" },
+      "description": "Admin-managed promo redeem codes with reward amounts and claim limits."
+    },
+    "/redeemClaims/{claimId}": {
+      "schema": { "$ref": "#/entities/RedeemClaim" },
+      "description": "Immutable per-user redeem claim records preventing multiple claims per user."
     },
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminRecord" },
