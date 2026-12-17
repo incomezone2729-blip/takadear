@@ -5,9 +5,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   decryptSensitiveData,
-  deriveTelegramFirebaseCredentials,
   encryptSensitiveData,
+  issueTelegramSessionToken,
   signTransactionPayload,
+  verifyTelegramSessionToken,
+  type VerifiedTelegramSession,
 } from './src/server/crypto.ts';
 import {
   verifyFirebaseIdToken,
@@ -59,15 +61,24 @@ const firebaseConfig: FirebaseAppletConfig = JSON.parse(
 
 interface AuthenticatedRequest extends Request {
   firebaseUser?: VerifiedFirebaseToken;
+  telegramSession?: VerifiedTelegramSession;
   rawToken?: string;
 }
 
-function checkCallerIsAdmin(user: VerifiedFirebaseToken): boolean {
+function checkCallerIsAdmin(req: AuthenticatedRequest): boolean {
+  const user = req.firebaseUser;
+  if (!user) return false;
   return Boolean(user.emailVerified && isAdminEmail(user.email));
 }
 
-function resolveActorUidFromVerifiedToken(user: VerifiedFirebaseToken): string {
-  return resolveActorUidFromAuthUser({ uid: user.uid, email: user.email });
+function resolveRequestActorUid(req: AuthenticatedRequest): string {
+  if (req.telegramSession) {
+    return req.telegramSession.actorUid;
+  }
+  if (req.firebaseUser) {
+    return resolveActorUidFromAuthUser({ uid: req.firebaseUser.uid, email: req.firebaseUser.email });
+  }
+  return '';
 }
 
 async function requireFirebaseAuth(
@@ -84,6 +95,18 @@ async function requireFirebaseAuth(
   const token = header.slice('Bearer '.length).trim();
   if (!token) {
     res.status(401).json({ error: 'Empty Bearer token' });
+    return;
+  }
+
+  if (token.startsWith('tg1.')) {
+    try {
+      req.telegramSession = verifyTelegramSessionToken(token);
+      req.rawToken = token;
+      next();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Invalid Telegram session token';
+      res.status(401).json({ error: message });
+    }
     return;
   }
 
@@ -120,11 +143,25 @@ async function createServer() {
     });
   });
 
-  // 2. Verify Firebase ID token & return verified session / admin status
+  // 2. Verify Firebase ID token or signed Telegram session token & return session / admin status
   app.post('/api/auth/session', requireFirebaseAuth, (req: AuthenticatedRequest, res) => {
+    if (req.telegramSession) {
+      res.json({
+        verified: true,
+        uid: req.telegramSession.actorUid,
+        actorUid: req.telegramSession.actorUid,
+        authType: 'telegram',
+        emailMasked: null,
+        emailVerified: false,
+        isAdmin: false,
+        expiresAt: req.telegramSession.expiresAt,
+      });
+      return;
+    }
+
     const user = req.firebaseUser!;
-    const admin = checkCallerIsAdmin(user);
-    const actorUid = resolveActorUidFromVerifiedToken(user);
+    const admin = checkCallerIsAdmin(req);
+    const actorUid = resolveRequestActorUid(req);
     const isTg = isInternalTelegramAuthEmail(user.email);
     res.json({
       verified: true,
@@ -138,7 +175,7 @@ async function createServer() {
     });
   });
 
-  // 2a. Telegram Mini App auto-authentication exchange (verifies initData via HMAC-SHA256 when bot token configured)
+  // 2a. Telegram Mini App session token exchange (direct Firestore tg_<id> without Firebase Auth)
   app.post(
     '/api/auth/telegram',
     asyncHandler((req: Request, res: Response) => {
@@ -149,11 +186,7 @@ async function createServer() {
       let verifiedPayload;
       let verifiedByBotToken = false;
 
-      if (botToken) {
-        if (!rawInitData) {
-          res.status(401).json({ error: 'Telegram Mini App initData is required' });
-          return;
-        }
+      if (botToken && rawInitData) {
         const verified = verifyTelegramWebAppInitData(rawInitData, botToken);
         if (!verified.ok) {
           res.status(401).json({ error: verified.error });
@@ -162,12 +195,6 @@ async function createServer() {
         verifiedPayload = verified.data;
         verifiedByBotToken = true;
       } else {
-        if (process.env.NODE_ENV === 'production') {
-          res.status(503).json({
-            error: 'Server TELEGRAM_BOT_TOKEN is not configured for Telegram Mini App authentication',
-          });
-          return;
-        }
         const parsedUnsafe = parseTelegramUnsafeMiniAppInput({
           initData: rawInitData,
           unsafeUser: body.unsafeUser,
@@ -184,14 +211,17 @@ async function createServer() {
         typeof body.startParam === 'string' ? body.startParam : ''
       );
       const startParam = verifiedPayload.startParam || fallbackStart;
-      const credentials = deriveTelegramFirebaseCredentials(verifiedPayload.telegramId);
+      const issued = issueTelegramSessionToken(
+        verifiedPayload.telegramId,
+        verifiedPayload.username
+      );
 
       res.json({
         ok: true,
-        actorUid: credentials.actorUid,
-        telegramId: credentials.telegramId,
-        authEmail: credentials.authEmail,
-        authPassword: credentials.authPassword,
+        sessionToken: issued.sessionToken,
+        expiresAt: issued.expiresAt,
+        actorUid: issued.actorUid,
+        telegramId: verifiedPayload.telegramId,
         firstName: verifiedPayload.firstName,
         lastName: verifiedPayload.lastName,
         username: verifiedPayload.username,
@@ -218,7 +248,7 @@ async function createServer() {
     '/api/secure/encrypt',
     requireFirebaseAuth,
     asyncHandler((req: AuthenticatedRequest, res) => {
-      const user = req.firebaseUser!;
+      const actorUid = resolveRequestActorUid(req);
       const body = safeBodyObject(req.body);
       const type = typeof body.type === 'string' ? body.type : undefined;
       const value = body.value;
@@ -238,7 +268,7 @@ async function createServer() {
             : '***';
 
       res.json({
-        uid: user.uid,
+        uid: actorUid,
         encrypted: encrypted.packed,
         masked,
         algorithm: encrypted.algorithm,
@@ -252,7 +282,6 @@ async function createServer() {
     '/api/secure/decrypt',
     requireFirebaseAuth,
     asyncHandler(async (req: AuthenticatedRequest, res) => {
-      const user = req.firebaseUser!;
       const body = safeBodyObject(req.body);
       const encrypted = body.encrypted;
       const ownerUid = typeof body.ownerUid === 'string' ? body.ownerUid : undefined;
@@ -262,9 +291,12 @@ async function createServer() {
         return;
       }
 
-      const actorUid = resolveActorUidFromVerifiedToken(user);
-      const callerIsOwner = Boolean(ownerUid && (ownerUid === user.uid || ownerUid === actorUid));
-      const callerIsAdmin = callerIsOwner ? false : checkCallerIsAdmin(user);
+      const actorUid = resolveRequestActorUid(req);
+      const firebaseUid = req.firebaseUser?.uid || '';
+      const callerIsOwner = Boolean(
+        ownerUid && (ownerUid === firebaseUid || ownerUid === actorUid)
+      );
+      const callerIsAdmin = callerIsOwner ? false : checkCallerIsAdmin(req);
 
       if (!callerIsAdmin && !callerIsOwner) {
         res.status(403).json({ error: 'Forbidden: authorized owner or verified admin required' });
@@ -285,8 +317,7 @@ async function createServer() {
     '/api/admin/decrypt-batch',
     requireFirebaseAuth,
     asyncHandler((req: AuthenticatedRequest, res) => {
-      const user = req.firebaseUser!;
-      if (!checkCallerIsAdmin(user)) {
+      if (!checkCallerIsAdmin(req)) {
         res.status(403).json({ error: 'Forbidden: verified admin required' });
         return;
       }
@@ -321,7 +352,6 @@ async function createServer() {
     '/api/rewards/sign',
     requireFirebaseAuth,
     asyncHandler(async (req: AuthenticatedRequest, res) => {
-      const user = req.firebaseUser!;
       const body = safeBodyObject(req.body);
       const action = typeof body.action === 'string' ? body.action : undefined;
       const amount = body.amount;
@@ -369,7 +399,7 @@ async function createServer() {
         valid = true;
       } else if (
         (action === 'admin_adjust' || action === 'account_approve') &&
-        checkCallerIsAdmin(user)
+        checkCallerIsAdmin(req)
       ) {
         valid = numericAmount >= 0.05 && numericAmount <= 150000;
       }
@@ -379,7 +409,7 @@ async function createServer() {
         return;
       }
 
-      const actorUid = resolveActorUidFromVerifiedToken(user);
+      const actorUid = resolveRequestActorUid(req);
       const signed = signTransactionPayload({
         uid: actorUid,
         action,
@@ -392,13 +422,12 @@ async function createServer() {
 
   // 6. Admin-only security audit summary
   app.get('/api/admin/security-status', requireFirebaseAuth, (req: AuthenticatedRequest, res) => {
-    const user = req.firebaseUser!;
-    if (!checkCallerIsAdmin(user)) {
+    if (!checkCallerIsAdmin(req)) {
       res.status(403).json({ error: 'Admin verification required' });
       return;
     }
     res.json({
-      adminEmail: user.email,
+      adminEmail: req.firebaseUser?.email || null,
       projectId: firebaseConfig.projectId,
       databaseId: firebaseConfig.firestoreDatabaseId,
       encryptionAlgorithm: 'AES-256-GCM',
@@ -414,24 +443,24 @@ async function createServer() {
     '/api/notify/telegram',
     requireFirebaseAuth,
     asyncHandler(async (req: AuthenticatedRequest, res) => {
-      const user = req.firebaseUser!;
       const validated = validateTelegramNotificationBody(safeBodyObject(req.body));
       if (!validated.ok) {
         res.status(400).json({ error: validated.error });
         return;
       }
 
-      if (ADMIN_ONLY_TELEGRAM_EVENTS.has(validated.event.type) && !checkCallerIsAdmin(user)) {
+      if (ADMIN_ONLY_TELEGRAM_EVENTS.has(validated.event.type) && !checkCallerIsAdmin(req)) {
         res.status(403).json({ error: 'Admin verification required for this notification event' });
         return;
       }
 
-      const actorUid = resolveActorUidFromVerifiedToken(user);
-      const isTg = isInternalTelegramAuthEmail(user.email);
+      const actorUid = resolveRequestActorUid(req);
+      const userEmail = req.firebaseUser?.email;
+      const isTg = Boolean(req.telegramSession) || isInternalTelegramAuthEmail(userEmail);
       const payload: TelegramNotificationPayload = {
         ...validated.event,
         uid: actorUid,
-        emailMasked: user.email && !isTg ? maskEmail(user.email) : null,
+        emailMasked: userEmail && !isTg ? maskEmail(userEmail) : null,
       };
 
       const result = await sendTelegramNotification(payload);

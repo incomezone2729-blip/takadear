@@ -72,7 +72,7 @@ test('Dirty Dozen security invariants and tightened reward bounds are guarded in
   // 8. Admin-controlled referral settings and sell enablement enforcement
   assert.match(rulesContent, /function isValidReferralSettings\(data\)/);
   assert.match(rulesContent, /'referralDomain'/);
-  assert.match(rulesContent, /function isFriendReferralBonusAction\(\)/);
+  assert.match(rulesContent, /function isFriendReferralBonusAction\(userId\)/);
   assert.match(rulesContent, /settingId\s*==\s*'referral_settings'/);
   assert.match(rulesContent, /gmailEnabled\s*==\s*true/);
   assert.match(rulesContent, /facebookEnabled\s*==\s*true/);
@@ -83,12 +83,12 @@ test('Dirty Dozen security invariants and tightened reward bounds are guarded in
   assert.match(rulesContent, /function isDailyCounterRolloverAction\(\)/);
   assert.match(rulesContent, /function isDailyCheckinAction\(\)/);
   assert.match(rulesContent, /'lastSpinAt',\s*'lastBigSpinAt'/);
-  assert.match(rulesContent, /getAfter\(\/databases\/\$\(database\)\/documents\/referralClaims\/\$\(currentActorId\(\)\)\)/);
-  assert.match(rulesContent, /\(existing\(\)\.balance - incoming\(\)\.balance\) <= 150000\.001/);
-  assert.match(rulesContent, /\(existing\(\)\.balance - incoming\(\)\.balance\) >= 99\.999/);
-  assert.match(rulesContent, /existing\(\)\.balance\s*\+\s*1\.001/);
-  assert.match(rulesContent, /function isLegacySchemaRepairAction\(\)/);
-  assert.match(rulesContent, /function isRefCodeUpgradeToTkdAction\(\)/);
+  assert.match(rulesContent, /getAfter\(\/databases\/\$\(database\)\/documents\/referralClaims\/\$\(userId\)\)/);
+  assert.match(rulesContent, /\(toFloat\(existing\(\)\.balance\) - toFloat\(incoming\(\)\.balance\)\) <= 150000\.001/);
+  assert.match(rulesContent, /\(toFloat\(existing\(\)\.balance\) - toFloat\(incoming\(\)\.balance\)\) >= 99\.999/);
+  assert.match(rulesContent, /\(toFloat\(incoming\(\)\.balance\) - toFloat\(existing\(\)\.balance\)\) <= 5\.001/);
+  assert.match(rulesContent, /function isLegacySchemaRepairAction\(userId\)/);
+  assert.match(rulesContent, /function isRefCodeUpgradeToTkdAction\(userId\)/);
   assert.match(rulesContent, /\^TKD\[0-9\]\{4\}\$/);
   // 10. bKash-only new withdrawals and admin-controlled withdrawal fee enforcement
   assert.match(rulesContent, /function isValidWithdrawalSettings\(data\)/);
@@ -102,12 +102,12 @@ test('Dirty Dozen security invariants and tightened reward bounds are guarded in
   assert.match(rulesContent, /'referredName'/);
   assert.match(rulesContent, /'referredEmailMasked'/);
   assert.match(rulesContent, /'approvedTasksCount'/);
-  assert.match(rulesContent, /claimId\s*==\s*currentActorId\(\)/);
+  assert.match(rulesContent, /isOwner\(claimId\)/);
   assert.match(rulesContent, /incoming\(\)\.approvedTasksCount\s*==\s*0/);
   assert.match(rulesContent, /incoming\(\)\.qualified\s*==\s*false/);
   assert.match(rulesContent, /data\.minTasks\s*>=\s*1\s*&&\s*data\.minTasks\s*<=\s*50/);
   assert.match(rulesContent, /existing\(\)\.referrals\s*>=\s*5/);
-  assert.match(rulesContent, /users\/\$\(currentActorId\(\)\)\)\.data\.referrals\s*>=\s*5/);
+  assert.match(rulesContent, /users\/\$\(incoming\(\)\.userId\)\)\.data\.referrals\s*>=\s*5/);
   // 13. Admin-readable unmasked fields on strictly isolated docs (owner || admin)
   assert.match(rulesContent, /isValidPrivateVault\(data\)[\s\S]*'email', 'phone'/);
   assert.match(rulesContent, /isValidPrivateVault\(data\)[\s\S]*'registrationIp', 'currentIp', 'loginIps'/);
@@ -116,13 +116,17 @@ test('Dirty Dozen security invariants and tightened reward bounds are guarded in
   // 14. Redeem codes (1-claim per user, admin-managed limits) and presence heartbeat
   assert.match(rulesContent, /function isValidRedeemCode\(data\)/);
   assert.match(rulesContent, /function isValidRedeemClaim\(data\)/);
-  assert.match(rulesContent, /function isRedeemCodeAction\(\)/);
+  assert.match(rulesContent, /function isRedeemCodeAction\(userId\)/);
   assert.match(rulesContent, /function isPresenceHeartbeatAction\(\)/);
-  assert.match(rulesContent, /claimId\s*==\s*incoming\(\)\.code\s*\+\s*'_'\s*\+\s*currentActorId\(\)/);
+  assert.match(rulesContent, /claimId\s*==\s*incoming\(\)\.code\s*\+\s*'_'\s*\+\s*request\.auth\.uid/);
   assert.match(rulesContent, /allow list:\s*if isAdmin\(\);/);
-  // 15. Hybrid Telegram Mini App actor mapping and non-cyclic redeemClaims DAG
-  assert.match(rulesContent, /function isTelegramAuth\(\)/);
-  assert.match(rulesContent, /function currentActorId\(\)/);
+  // 15. Direct Telegram Mini App tg_<id> Firestore ownership without Firebase Auth, plus user subcollection indexes
+  assert.match(rulesContent, /function isTelegramActorId\(id\)/);
+  assert.match(rulesContent, /function isOwner\(userId\)/);
+  assert.match(rulesContent, /incoming\(\)\.withdrawalId\s*==\s*withdrawalId/);
+  assert.match(rulesContent, /incoming\(\)\.submissionId\s*==\s*submissionId/);
+  assert.match(rulesContent, /incoming\(\)\.referrerUid\s*==\s*userId/);
+  assert.match(rulesContent, /'tg_'\s*\+\s*incoming\(\)\.telegramId\)\s*==\s*userId/);
   assert.match(rulesContent, /'authType',\s*'telegramId',\s*'username',\s*'todayEarning',\s*'referralCode',\s*'referralCount',\s*'lastActive'/);
   assert.doesNotMatch(rulesContent, /match \/redeemCodes\/\{codeId\}[\s\S]*existsAfter\([^)]*redeemClaims/);
 });

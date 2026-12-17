@@ -291,3 +291,102 @@ export function deriveTelegramFirebaseCredentials(telegramId: string): DerivedTe
     authPassword,
   };
 }
+
+const TG_SESSION_PREFIX = 'tg1';
+const TG_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+
+export interface VerifiedTelegramSession {
+  actorUid: string;
+  telegramId: string;
+  username: string | null;
+  issuedAt: number;
+  expiresAt: number;
+}
+
+export function issueTelegramSessionToken(
+  telegramId: string,
+  username: string | null = null,
+  nowMs: number = Date.now()
+): { sessionToken: string; actorUid: string; expiresAt: number } {
+  const cleanId = telegramId.trim();
+  if (!/^[1-9]\d{0,18}$/.test(cleanId)) {
+    throw new Error('Invalid Telegram user ID');
+  }
+  const actorUid = `tg_${cleanId}`;
+  const expiresAt = nowMs + TG_SESSION_TTL_MS;
+  const payload = {
+    actorUid,
+    telegramId: cleanId,
+    username: username || null,
+    iatMs: nowMs,
+    expMs: expiresAt,
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getSigningKey())
+    .update(`${TG_SESSION_PREFIX}.${payloadB64}`)
+    .digest('hex');
+
+  return {
+    sessionToken: `${TG_SESSION_PREFIX}.${payloadB64}.${sig}`,
+    actorUid,
+    expiresAt,
+  };
+}
+
+export function verifyTelegramSessionToken(
+  token: string,
+  nowMs: number = Date.now()
+): VerifiedTelegramSession {
+  const parts = token.trim().split('.');
+  if (parts.length !== 3 || parts[0] !== TG_SESSION_PREFIX) {
+    throw new Error('Invalid Telegram session token format');
+  }
+  const [, payloadB64, sigHex] = parts;
+  const expectedSig = crypto
+    .createHmac('sha256', getSigningKey())
+    .update(`${TG_SESSION_PREFIX}.${payloadB64}`)
+    .digest('hex');
+
+  const a = Buffer.from(expectedSig, 'utf8');
+  const b = Buffer.from(sigHex, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    throw new Error('Invalid Telegram session token signature');
+  }
+
+  let parsed: {
+    actorUid?: unknown;
+    telegramId?: unknown;
+    username?: unknown;
+    iatMs?: unknown;
+    expMs?: unknown;
+  };
+  try {
+    parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as typeof parsed;
+  } catch {
+    throw new Error('Malformed Telegram session token payload');
+  }
+
+  if (
+    typeof parsed.actorUid !== 'string' ||
+    typeof parsed.telegramId !== 'string' ||
+    !/^[1-9]\d{0,18}$/.test(parsed.telegramId) ||
+    parsed.actorUid !== `tg_${parsed.telegramId}` ||
+    typeof parsed.iatMs !== 'number' ||
+    typeof parsed.expMs !== 'number'
+  ) {
+    throw new Error('Invalid Telegram session claims');
+  }
+
+  if (nowMs > parsed.expMs) {
+    throw new Error('Telegram session token expired');
+  }
+
+  return {
+    actorUid: parsed.actorUid,
+    telegramId: parsed.telegramId,
+    username: typeof parsed.username === 'string' ? parsed.username : null,
+    issuedAt: parsed.iatMs,
+    expiresAt: parsed.expMs,
+  };
+}

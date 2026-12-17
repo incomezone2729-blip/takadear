@@ -4,7 +4,7 @@ export const FRIEND_REFERRAL_BONUS = 1;
 export const REFERRAL_MIN_TASKS = 1;
 export const MIN_WITHDRAW = 100;
 export const MIN_WITHDRAW_REFERRALS = 5;
-export const STREAK_BONUS = [0.05, 0.1, 0.3, 0.5, 0.7, 0.9, 1] as const;
+export const STREAK_BONUS = [1, 2, 3, 4, 5, 5, 5] as const;
 
 export const ADMIN_EMAILS = ['incomezone2729@gmail.com'] as const;
 
@@ -239,6 +239,11 @@ export function resolveActorUidFromAuthUser(
     return email.split('-')[0];
   }
   return (authUser?.uid || '').trim();
+}
+
+export function isTelegramActorUid(uid?: string | null): boolean {
+  if (typeof uid !== 'string') return false;
+  return /^tg_[1-9][0-9]{0,18}$/.test(uid.trim());
 }
 
 export interface TelegramWebAppUser {

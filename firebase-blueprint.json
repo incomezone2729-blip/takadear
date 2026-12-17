@@ -902,6 +902,78 @@
         "createdAt"
       ]
     },
+    "UserWithdrawalIndex": {
+      "title": "UserWithdrawalIndex",
+      "description": "User-scoped withdrawal ID index enabling direct getDoc reads without top-level list leaks.",
+      "type": "object",
+      "properties": {
+        "withdrawalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["withdrawalId", "userId", "createdAt"]
+    },
+    "UserAccountSubmissionIndex": {
+      "title": "UserAccountSubmissionIndex",
+      "description": "User-scoped account submission ID index enabling direct getDoc reads.",
+      "type": "object",
+      "properties": {
+        "submissionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["submissionId", "userId", "createdAt"]
+    },
+    "UserReferralClaimIndex": {
+      "title": "UserReferralClaimIndex",
+      "description": "Referrer-scoped referral claim index linking referrerUid to referredUid.",
+      "type": "object",
+      "properties": {
+        "referredUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "referrerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["referredUid", "referrerUid", "createdAt"]
+    },
     "ConnectionProbe": {
       "title": "ConnectionProbe",
       "description": "Server connection verification document.",
@@ -930,6 +1002,18 @@
     "/users/{userId}/spins/{spinId}": {
       "schema": { "$ref": "#/entities/SpinRecord" },
       "description": "User lucky wheel spin history."
+    },
+    "/users/{userId}/withdrawals/{withdrawalId}": {
+      "schema": { "$ref": "#/entities/UserWithdrawalIndex" },
+      "description": "User-scoped withdrawal ID index."
+    },
+    "/users/{userId}/accountSubmissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/UserAccountSubmissionIndex" },
+      "description": "User-scoped account submission ID index."
+    },
+    "/users/{userId}/referralClaims/{claimId}": {
+      "schema": { "$ref": "#/entities/UserReferralClaimIndex" },
+      "description": "Referrer-scoped index of referred user claims."
     },
     "/withdrawals/{withdrawalId}": {
       "schema": { "$ref": "#/entities/WithdrawalRequest" },

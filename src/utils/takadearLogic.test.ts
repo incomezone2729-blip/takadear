@@ -46,6 +46,7 @@ import {
   isPasswordResetReturnPath,
   isReferralApprovedTaskQualified,
   isReferralQualified,
+  isTelegramActorUid,
   isTkdRefCode,
   isUserActiveOnline,
   isValidRedeemCodeFormat,
@@ -246,33 +247,33 @@ test('PII masking utilities hide sensitive middle digits', () => {
 });
 
 test('Daily check-in streak progressive Day 1-7 rewards, miss reset, and display state', () => {
-  assert.deepEqual([...STREAK_BONUS], [0.05, 0.1, 0.3, 0.5, 0.7, 0.9, 1]);
+  assert.deepEqual([...STREAK_BONUS], [1, 2, 3, 4, 5, 5, 5]);
   assert.equal(roundMoney(0.1 + 0.2), 0.3);
 
   const day1 = calculateNextStreak(null, 0, '2026-11-12', '2026-11-11');
-  assert.deepEqual(day1, { alreadyChecked: false, nextCount: 1, reward: 0.05 });
+  assert.deepEqual(day1, { alreadyChecked: false, nextCount: 1, reward: 1 });
 
   const day2 = calculateNextStreak('2026-11-11', 1, '2026-11-12', '2026-11-11');
-  assert.deepEqual(day2, { alreadyChecked: false, nextCount: 2, reward: 0.1 });
+  assert.deepEqual(day2, { alreadyChecked: false, nextCount: 2, reward: 2 });
 
   const day3 = calculateNextStreak('2026-11-11', 2, '2026-11-12', '2026-11-11');
-  assert.deepEqual(day3, { alreadyChecked: false, nextCount: 3, reward: 0.3 });
+  assert.deepEqual(day3, { alreadyChecked: false, nextCount: 3, reward: 3 });
 
   const day4 = calculateNextStreak('2026-11-11', 3, '2026-11-12', '2026-11-11');
-  assert.deepEqual(day4, { alreadyChecked: false, nextCount: 4, reward: 0.5 });
+  assert.deepEqual(day4, { alreadyChecked: false, nextCount: 4, reward: 4 });
 
   const day5 = calculateNextStreak('2026-11-11', 4, '2026-11-12', '2026-11-11');
-  assert.deepEqual(day5, { alreadyChecked: false, nextCount: 5, reward: 0.7 });
+  assert.deepEqual(day5, { alreadyChecked: false, nextCount: 5, reward: 5 });
 
   const day6 = calculateNextStreak('2026-11-11', 5, '2026-11-12', '2026-11-11');
-  assert.deepEqual(day6, { alreadyChecked: false, nextCount: 6, reward: 0.9 });
+  assert.deepEqual(day6, { alreadyChecked: false, nextCount: 6, reward: 5 });
 
   const day7 = calculateNextStreak('2026-11-11', 6, '2026-11-12', '2026-11-11');
-  assert.deepEqual(day7, { alreadyChecked: false, nextCount: 7, reward: 1 });
+  assert.deepEqual(day7, { alreadyChecked: false, nextCount: 7, reward: 5 });
 
-  // Missing a day resets streak back to Day 1 (0.05)
+  // Missing a day resets streak back to Day 1 (1)
   const missedDay = calculateNextStreak('2026-11-09', 5, '2026-11-12', '2026-11-11');
-  assert.deepEqual(missedDay, { alreadyChecked: false, nextCount: 1, reward: 0.05 });
+  assert.deepEqual(missedDay, { alreadyChecked: false, nextCount: 1, reward: 1 });
 
   const sameDay = calculateNextStreak('2026-11-12', 1, '2026-11-12', '2026-11-11');
   assert.deepEqual(sameDay, { alreadyChecked: true, nextCount: 1, reward: 0 });
@@ -516,8 +517,8 @@ test('Wallet balance arithmetic remains exact without floating-point glitches', 
   for (const r of STREAK_BONUS) {
     wallet = computeNextWalletState(wallet.balance, wallet.totalEarned, r);
   }
-  assert.equal(wallet.balance, 3.55);
-  assert.equal(wallet.totalEarned, 3.55);
+  assert.equal(wallet.balance, 25);
+  assert.equal(wallet.totalEarned, 25);
 
   // 200 sequential small earnings of 0.05 and 0.15 must stay exact to the paisa
   let many = computeNextWalletState(0, 0, 0);
@@ -946,6 +947,10 @@ test('Hybrid Telegram Mini App detection, actor UID resolution, and bot vs brows
     'tg_987654321'
   );
   assert.equal(resolveActorUidFromAuthUser({ uid: 'firebaseUid1', email: 'user@gmail.com' }), 'firebaseUid1');
+  assert.equal(isTelegramActorUid('tg_987654321'), true);
+  assert.equal(isTelegramActorUid('tg_0123'), false);
+  assert.equal(isTelegramActorUid('firebaseUid1'), false);
+  assert.equal(isTelegramActorUid(null), false);
 
   // Masked label & display name formatting
   assert.equal(formatTelegramDisplayName({ id: '987654321', username: 'karim_dev' }), '@karim_dev');

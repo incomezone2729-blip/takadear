@@ -23,10 +23,10 @@ export interface SessionVerifyResponse {
 
 export interface TelegramMiniAppAuthResponse {
   ok: boolean;
+  sessionToken: string;
+  expiresAt: number;
   actorUid: string;
   telegramId: string;
-  authEmail: string;
-  authPassword: string;
   firstName: string;
   lastName: string;
   username: string | null;
@@ -57,17 +57,38 @@ export interface AdWatchSessionResponse {
 
 const TRANSIENT_GATEWAY_STATUSES = new Set([502, 503, 504]);
 
+let inMemoryTelegramToken: string | null = null;
+
+export function setTelegramSessionToken(token: string | null): void {
+  inMemoryTelegramToken = token && token.startsWith('tg1.') ? token : null;
+}
+
+export function clearTelegramSessionToken(): void {
+  inMemoryTelegramToken = null;
+}
+
+export function getTelegramSessionToken(): string | null {
+  return inMemoryTelegramToken;
+}
+
 async function getBearerHeaders(forceRefresh = false): Promise<Record<string, string>> {
   const user = auth.currentUser;
-  if (!user) {
-    throw new Error('অথেনটিকেশন সেশন পাওয়া যায়নি');
+  if (user) {
+    const token = await user.getIdToken(forceRefresh);
+    return {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    };
   }
-  const token = await user.getIdToken(forceRefresh);
-  return {
-    Accept: 'application/json',
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${token}`,
-  };
+  if (inMemoryTelegramToken) {
+    return {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${inMemoryTelegramToken}`,
+    };
+  }
+  throw new Error('অথেনটিকেশন সেশন পাওয়া যায়নি');
 }
 
 async function fetchWithFreshAuth(url: string, init: Omit<RequestInit, 'headers'>): Promise<Response> {
@@ -156,10 +177,14 @@ export async function authenticateTelegramMiniApp(params: {
       body: JSON.stringify(params),
     });
   }
-  return safeParseJsonResponse<TelegramMiniAppAuthResponse>(
+  const data = await safeParseJsonResponse<TelegramMiniAppAuthResponse>(
     res,
     'টেলিগ্রাম মিনি অ্যাপ লগইন ব্যর্থ হয়েছে'
   );
+  if (data.sessionToken) {
+    setTelegramSessionToken(data.sessionToken);
+  }
+  return data;
 }
 
 export interface ClientNetworkInfoResponse {
@@ -285,7 +310,7 @@ export async function signRewardReceipt(params: {
 
 export async function notifyTelegramEvent(event: TelegramClientNotificationInput): Promise<void> {
   try {
-    if (!auth.currentUser) return;
+    if (!auth.currentUser && !inMemoryTelegramToken) return;
     const headers = await getBearerHeaders(false);
     await fetch(resolveApiUrl('/api/notify/telegram'), {
       method: 'POST',

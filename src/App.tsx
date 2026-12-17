@@ -28,10 +28,12 @@ import {
 import {
   authenticateTelegramMiniApp,
   fetchApiHealth,
+  setTelegramSessionToken,
   verifyServerSession,
 } from './services/secureApi';
 import {
   claimPendingReferrals,
+  ensureTelegramUserAccount,
   ensureUserAccount,
   evaluateAndClaimInviteeReferral,
   fetchAccountSellSettings,
@@ -315,6 +317,7 @@ export default function App() {
         startParam: ctx.startParam,
       });
 
+      setTelegramSessionToken(tgAuth.sessionToken);
       pendingTelegramMetaRef.current = {
         actorUid: tgAuth.actorUid,
         authType: 'telegram',
@@ -324,33 +327,12 @@ export default function App() {
         referredBy: tgAuth.startParam || ctx.startParam,
       };
 
-      const afterAuthActor = auth.currentUser ? resolveActorUidFromAuthUser(auth.currentUser) : '';
-      if (afterAuthActor !== tgAuth.actorUid) {
-        try {
-          await signInWithEmailAndPassword(auth, tgAuth.authEmail, tgAuth.authPassword);
-        } catch (signInErr) {
-          const code = (signInErr as { code?: string })?.code || '';
-          if (code === 'auth/user-not-found' || code === 'auth/invalid-credential') {
-            try {
-              const cred = await createUserWithEmailAndPassword(
-                auth,
-                tgAuth.authEmail,
-                tgAuth.authPassword
-              );
-              if (ctx.displayName) {
-                await updateProfile(cred.user, { displayName: ctx.displayName }).catch(() => {});
-              }
-            } catch (createErr) {
-              const createCode = (createErr as { code?: string })?.code || '';
-              if (createCode === 'auth/email-already-in-use') {
-                await signInWithEmailAndPassword(auth, tgAuth.authEmail, tgAuth.authPassword);
-              } else {
-                throw createErr;
-              }
-            }
-          } else {
-            throw signInErr;
-          }
+      if (!auth.currentUser || resolveActorUidFromAuthUser(auth.currentUser) !== tgAuth.actorUid) {
+        await ensureTelegramUserAccount(ctx);
+        const hydrated = await fetchUserAccountSnapshot(tgAuth.actorUid);
+        if (hydrated) {
+          setAccount(hydrated);
+          setIsAdmin(hydrated.role === 'admin');
         }
       }
       setTgAuthState('authenticated');

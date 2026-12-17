@@ -200,3 +200,45 @@ test('verifyTelegramWebAppInitData validates authentic signatures and rejects ta
   assert.equal(parsedUnsafe?.startParam, 'TKD4567');
 });
 
+import {
+  issueTelegramSessionToken,
+  verifyTelegramSessionToken,
+} from './crypto';
+
+test('issueTelegramSessionToken and verifyTelegramSessionToken enforce HMAC integrity and expiry', () => {
+  const now = 1_700_000_000_000;
+  const issued = issueTelegramSessionToken('987654321', 'karim_tg', now);
+  assert.equal(issued.actorUid, 'tg_987654321');
+  assert.ok(issued.sessionToken.startsWith('tg1.'));
+
+  const verified = verifyTelegramSessionToken(issued.sessionToken, now + 10_000);
+  assert.deepEqual(verified, {
+    actorUid: 'tg_987654321',
+    telegramId: '987654321',
+    username: 'karim_tg',
+    issuedAt: now,
+    expiresAt: issued.expiresAt,
+  });
+
+  // Tampered signature rejected
+  const tampered = issued.sessionToken.slice(0, -4) + 'dead';
+  assert.throws(
+    () => verifyTelegramSessionToken(tampered, now + 10_000),
+    /Invalid Telegram session token signature/
+  );
+
+  // Expired token rejected
+  assert.throws(
+    () => verifyTelegramSessionToken(issued.sessionToken, issued.expiresAt + 1000),
+    /Telegram session token expired/
+  );
+
+  // Wrong prefix or malformed rejected
+  assert.throws(
+    () => verifyTelegramSessionToken('invalid.token.value', now),
+    /Invalid Telegram session token format/
+  );
+  assert.throws(() => issueTelegramSessionToken('not-numeric', null, now), /Invalid Telegram user ID/);
+});
+
+
