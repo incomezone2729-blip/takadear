@@ -27,6 +27,7 @@ import {
 } from './firebase';
 import {
   authenticateTelegramMiniApp,
+  clearTelegramSessionToken,
   fetchApiHealth,
   setTelegramSessionToken,
   verifyServerSession,
@@ -41,10 +42,8 @@ import {
   fetchUserAccountSnapshot,
   fetchUserAccountSubmissions,
   fetchUserActivity,
-  fetchUserRedeemClaims,
   fetchWithdrawalSettings,
   performDailyCheckin,
-  redeemPromoCode,
   submitAccountForSale,
   submitEncryptedWithdrawal,
   subscribeAccountSellSettings,
@@ -59,7 +58,6 @@ import {
   updateUserTheme,
   type AccountSubmissionRecord,
   type InviteeReferralStatus,
-  type RedeemClaimRecord,
   type ReferralClaimRecord,
   type SupportThreadRecord,
   type TransactionRecord,
@@ -162,6 +160,8 @@ export default function App() {
     return !detectTelegramWebAppContext(window as never);
   });
 
+  const [tgActorUid, setTgActorUid] = useState<string | null>(null);
+
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [authResolved, setAuthResolved] = useState(false);
 
@@ -181,7 +181,6 @@ export default function App() {
   const [inviteeStatus, setInviteeStatus] = useState<InviteeReferralStatus | null>(null);
   const [referrerClaims, setReferrerClaims] = useState<ReferralClaimRecord[]>([]);
   const [accountSubmissions, setAccountSubmissions] = useState<AccountSubmissionRecord[]>([]);
-  const [redeemClaims, setRedeemClaims] = useState<RedeemClaimRecord[]>([]);
   const [supportThread, setSupportThread] = useState<SupportThreadRecord | null>(null);
   const [suspendedChatOpen, setSuspendedChatOpen] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -207,6 +206,8 @@ export default function App() {
     referredBy: string;
   } | null>(null);
   const tgAuthInFlightRef = useRef(false);
+  const tgActorUidRef = useRef<string | null>(null);
+  tgActorUidRef.current = tgActorUid;
   const autoOpenedAdminUidRef = useRef<string | null>(null);
   const wasSignedOutRef = useRef(true);
   const toastTimerRef = useRef<number | null>(null);
@@ -218,7 +219,11 @@ export default function App() {
     window.location.pathname,
     window.location.search
   );
-  const actorUid = firebaseUser ? resolveActorUidFromAuthUser(firebaseUser) : '';
+  const firebaseActorUid = firebaseUser ? resolveActorUidFromAuthUser(firebaseUser) : '';
+  const isTelegramSession = Boolean(tgContext && tgActorUid === tgContext.actorUid);
+  const actorUid = isTelegramSession ? (tgActorUid as string) : firebaseActorUid;
+  const hasActiveSession =
+    isTelegramSession || Boolean(firebaseUser && (!tgContext || firebaseActorUid === tgContext.actorUid));
   const [resetOobCode, setResetOobCode] = useState<string>(
     () => parseAuthActionFromUrl(window.location.search).oobCode
   );
@@ -293,7 +298,13 @@ export default function App() {
     }
 
     if (booting) {
-      const t = window.setTimeout(() => setBooting(false), 750);
+      const t = window.setTimeout(() => {
+        const lateDetected = detectTelegramWebAppContext(window as never);
+        if (lateDetected) {
+          setTgContext(lateDetected);
+        }
+        setBooting(false);
+      }, 750);
       return () => {
         window.clearTimeout(t);
       };
@@ -305,9 +316,9 @@ export default function App() {
     tgAuthInFlightRef.current = true;
     setTgAuthState('authenticating');
     setTgAuthError(null);
+    setBusy(true);
     try {
-      const currentActor = auth.currentUser ? resolveActorUidFromAuthUser(auth.currentUser) : '';
-      if (auth.currentUser && currentActor !== ctx.actorUid) {
+      if (auth.currentUser) {
         await signOut(auth).catch(() => {});
       }
 
@@ -318,33 +329,97 @@ export default function App() {
       });
 
       setTelegramSessionToken(tgAuth.sessionToken);
+      const resolvedCtx: TelegramWebAppContext = {
+        ...ctx,
+        startParam: tgAuth.startParam || ctx.startParam,
+      };
       pendingTelegramMetaRef.current = {
         actorUid: tgAuth.actorUid,
         authType: 'telegram',
         telegramId: tgAuth.telegramId,
         username: tgAuth.username,
         displayName: ctx.displayName,
-        referredBy: tgAuth.startParam || ctx.startParam,
+        referredBy: resolvedCtx.startParam,
       };
 
-      if (!auth.currentUser || resolveActorUidFromAuthUser(auth.currentUser) !== tgAuth.actorUid) {
-        await ensureTelegramUserAccount(ctx);
-        const hydrated = await fetchUserAccountSnapshot(tgAuth.actorUid);
-        if (hydrated) {
-          setAccount(hydrated);
-          setIsAdmin(hydrated.role === 'admin');
+      const ensured = await ensureTelegramUserAccount(resolvedCtx);
+      const [sellCfg, refCfg, wdCfg, subs, activity] = await Promise.all([
+        fetchAccountSellSettings(),
+        fetchReferralSettings(),
+        fetchWithdrawalSettings(),
+        fetchUserAccountSubmissions(tgAuth.actorUid).catch(() => []),
+        fetchUserActivity(tgAuth.actorUid),
+      ]);
+
+      const [inviteeRes, claimed] = await Promise.all([
+        evaluateAndClaimInviteeReferral(tgAuth.actorUid).catch(() => ({
+          unlockedBonus: 0,
+          status: null,
+        })),
+        claimPendingReferrals(tgAuth.actorUid, ensured.account).catch(() => 0),
+      ]);
+
+      const refreshedAccount =
+        claimed > 0 || inviteeRes.unlockedBonus > 0
+          ? await fetchUserAccountSnapshot(tgAuth.actorUid)
+          : null;
+      const finalAccount = refreshedAccount || ensured.account;
+
+      wasSignedOutRef.current = false;
+      autoOpenedAdminUidRef.current = null;
+      tgActorUidRef.current = tgAuth.actorUid;
+      setTgActorUid(tgAuth.actorUid);
+      setAccount((prev) => {
+        const prevMs = prev?.updatedAt?.toMillis?.() ?? 0;
+        const nextMs = finalAccount?.updatedAt?.toMillis?.() ?? 0;
+        return prev && prev.uid === finalAccount.uid && prevMs > nextMs ? prev : finalAccount;
+      });
+      setVault(ensured.vault);
+      setTheme(finalAccount.theme || 'dark');
+      setTransactions(activity.transactions);
+      setWithdrawals(activity.withdrawals);
+      setAccountSellSettings(sellCfg);
+      setReferralSettings(refCfg);
+      setWithdrawalSettings(wdCfg);
+      setInviteeStatus(inviteeRes.status);
+      setAccountSubmissions(subs);
+      setIsAdmin(false);
+      setShowAdmin(false);
+      setPage('home');
+      setTgAuthState('authenticated');
+
+      if (ensured.isNewUser) {
+        setRewardModal({
+          title: 'স্বাগতম টাকাডিয়ারে!',
+          body:
+            inviteeRes.unlockedBonus > 0
+              ? `আপনার অ্যাকাউন্ট তৈরি হয়েছে এবং রেফারেল স্বাগত বোনাস ৳${fmtAmount(inviteeRes.unlockedBonus)} যোগ হয়েছে।`
+              : 'আপনার অ্যাকাউন্ট সফলভাবে তৈরি হয়েছে। দৈনিক চেক-ইন, অ্যাকাউন্ট সেল ও রেফার করে আয় শুরু করুন।',
+        });
+      } else {
+        if (claimed > 0) {
+          showToast(`নতুন ${toBn(claimed)}টি রেফারেল বোনাস যোগ হয়েছে!`, 'ok');
+        }
+        if (inviteeRes.unlockedBonus > 0) {
+          showToast(
+            `রেফারেল শর্ত পূরণ হওয়ায় +৳${fmtBnReward(inviteeRes.unlockedBonus)} স্বাগত বোনাস যোগ হয়েছে!`,
+            'ok'
+          );
         }
       }
-      setTgAuthState('authenticated');
     } catch (err) {
       pendingTelegramMetaRef.current = null;
+      clearTelegramSessionToken();
+      tgActorUidRef.current = null;
+      setTgActorUid(null);
       const friendly = mapTelegramAuthErrorToBn(err);
       setTgAuthError(friendly);
       setTgAuthState('error');
     } finally {
       tgAuthInFlightRef.current = false;
+      setBusy(false);
     }
-  }, []);
+  }, [showToast]);
 
   const hydrateUserSession = useCallback(
     async (user: User) => {
@@ -394,7 +469,7 @@ export default function App() {
             : { authType: 'email' as AuthType }),
         };
 
-        const [sessionRes, ensured, sellCfg, refCfg, wdCfg, subs, userRedeemClaims] = await Promise.all([
+        const [sessionRes, ensured, sellCfg, refCfg, wdCfg, subs] = await Promise.all([
           verifyServerSession().catch(() => ({
             verified: false,
             isAdmin: user.emailVerified && isAdminEmail(user.email),
@@ -404,7 +479,6 @@ export default function App() {
           fetchReferralSettings(),
           fetchWithdrawalSettings(),
           fetchUserAccountSubmissions(resolvedUid).catch(() => []),
-          fetchUserRedeemClaims(resolvedUid).catch(() => []),
         ]);
 
         const [inviteeRes, claimed] = await Promise.all([
@@ -439,7 +513,6 @@ export default function App() {
         setWithdrawalSettings(wdCfg);
         setInviteeStatus(inviteeRes.status);
         setAccountSubmissions(subs);
-        setRedeemClaims(userRedeemClaims);
         setIsAdmin(resolvedAdmin);
 
         if (resolvedAdmin && autoOpenedAdminUidRef.current !== resolvedUid) {
@@ -481,6 +554,10 @@ export default function App() {
       setFirebaseUser(user);
       setAuthResolved(true);
       if (user) {
+        const resolved = resolveActorUidFromAuthUser(user);
+        if (tgContext && resolved !== tgContext.actorUid) {
+          return;
+        }
         if (wasSignedOutRef.current) {
           wasSignedOutRef.current = false;
           setPage('home');
@@ -491,7 +568,7 @@ export default function App() {
           return;
         }
         void hydrateUserSession(user);
-      } else {
+      } else if (!tgActorUidRef.current && !tgAuthInFlightRef.current) {
         wasSignedOutRef.current = true;
         autoOpenedAdminUidRef.current = null;
         setPage('home');
@@ -500,7 +577,6 @@ export default function App() {
         setTransactions([]);
         setWithdrawals([]);
         setAccountSubmissions([]);
-        setRedeemClaims([]);
         setInviteeStatus(null);
         setReferrerClaims([]);
         setSupportThread(null);
@@ -510,7 +586,7 @@ export default function App() {
       }
     });
     return () => unsub();
-  }, [hydrateUserSession]);
+  }, [hydrateUserSession, tgContext]);
 
   // Trigger automatic authentication inside Telegram Mini App without showing login/signup form
   useEffect(() => {
@@ -528,9 +604,11 @@ export default function App() {
 
   // Real-time account, support thread, and task/referral settings listeners
   useEffect(() => {
-    if (!firebaseUser || !actorUid) return;
+    if (!hasActiveSession || !actorUid) return;
     if (tgContext && actorUid !== tgContext.actorUid) return;
-    if (isAdminEmail(firebaseUser.email) && !firebaseUser.emailVerified) return;
+    if (!isTelegramSession && firebaseUser && isAdminEmail(firebaseUser.email) && !firebaseUser.emailVerified) {
+      return;
+    }
 
     const unsubAccount = subscribeUserAccount(
       actorUid,
@@ -578,13 +656,15 @@ export default function App() {
       unsubReferrerClaims();
       unsubInviteeClaim();
     };
-  }, [firebaseUser, actorUid, tgContext, showToast]);
+  }, [hasActiveSession, isTelegramSession, firebaseUser, actorUid, tgContext, showToast]);
 
   // Real-time online presence heartbeat & client IP tracking while inside the website
   useEffect(() => {
-    if (!firebaseUser || !actorUid) return;
+    if (!hasActiveSession || !actorUid) return;
     if (tgContext && actorUid !== tgContext.actorUid) return;
-    if (isAdminEmail(firebaseUser.email) && !firebaseUser.emailVerified) return;
+    if (!isTelegramSession && firebaseUser && isAdminEmail(firebaseUser.email) && !firebaseUser.emailVerified) {
+      return;
+    }
 
     const uid = actorUid;
     const pulseOnline = (syncIp: boolean) => {
@@ -623,11 +703,11 @@ export default function App() {
       window.removeEventListener('pagehide', handlePageHide);
       void syncUserPresence(uid, false);
     };
-  }, [firebaseUser, actorUid, tgContext]);
+  }, [hasActiveSession, isTelegramSession, firebaseUser, actorUid, tgContext]);
 
   const refreshAccountAndActivity = useCallback(
     async (opts?: { checkInviteeReferral?: boolean }) => {
-      if (!firebaseUser || !actorUid) return;
+      if (!hasActiveSession || !actorUid) return;
       const inviteePromise = opts?.checkInviteeReferral
         ? evaluateAndClaimInviteeReferral(actorUid).catch(() => ({
             unlockedBonus: 0,
@@ -635,7 +715,7 @@ export default function App() {
           }))
         : Promise.resolve(null);
 
-      const [freshAccount, inviteeRes, activity, sellCfg, refCfg, wdCfg, subs, userRedeemClaims] =
+      const [freshAccount, inviteeRes, activity, sellCfg, refCfg, wdCfg, subs] =
         await Promise.all([
           fetchUserAccountSnapshot(actorUid),
           inviteePromise,
@@ -644,7 +724,6 @@ export default function App() {
           fetchReferralSettings(),
           fetchWithdrawalSettings(),
           fetchUserAccountSubmissions(actorUid).catch(() => []),
-          fetchUserRedeemClaims(actorUid).catch(() => []),
         ]);
       if (freshAccount) {
         setAccount(freshAccount);
@@ -664,9 +743,8 @@ export default function App() {
         }
       }
       setAccountSubmissions(subs);
-      setRedeemClaims(userRedeemClaims);
     },
-    [firebaseUser, actorUid, showToast]
+    [hasActiveSession, actorUid, showToast]
   );
 
   const handleEmailAuth = async (params: {
@@ -749,7 +827,7 @@ export default function App() {
 
   const handleCheckin = useCallback(async () => {
     const currentAccount = accountRef.current;
-    if (!firebaseUser || !actorUid || !currentAccount || walletActionLockRef.current) return;
+    if (!hasActiveSession || !actorUid || !currentAccount || walletActionLockRef.current) return;
     walletActionLockRef.current = true;
     setBusy(true);
     try {
@@ -765,12 +843,12 @@ export default function App() {
       walletActionLockRef.current = false;
       setBusy(false);
     }
-  }, [firebaseUser, actorUid, refreshAccountAndActivity, showToast]);
+  }, [hasActiveSession, actorUid, refreshAccountAndActivity, showToast]);
 
   const handleSubmitWithdrawal = useCallback(
     async (method: PaymentMethod, accountNumber: string, amount: number) => {
       const currentAccount = accountRef.current;
-      if (!firebaseUser || !actorUid || !currentAccount || walletActionLockRef.current) return;
+      if (!hasActiveSession || !actorUid || !currentAccount || walletActionLockRef.current) return;
       walletActionLockRef.current = true;
       try {
         await submitEncryptedWithdrawal(actorUid, currentAccount, method, accountNumber, amount);
@@ -780,57 +858,44 @@ export default function App() {
         walletActionLockRef.current = false;
       }
     },
-    [firebaseUser, actorUid, refreshAccountAndActivity, showToast]
-  );
-
-  const handleRedeemCode = useCallback(
-    async (rawCode: string): Promise<{ code: string; amount: number }> => {
-      const currentAccount = accountRef.current;
-      if (!firebaseUser || !actorUid || !currentAccount) {
-        throw new Error('অ্যাকাউন্ট তথ্য লোড হয়নি');
-      }
-      if (walletActionLockRef.current) {
-        throw new Error('অন্য একটি লেনদেন চলছে, একটু অপেক্ষা করুন');
-      }
-      walletActionLockRef.current = true;
-      setBusy(true);
-      try {
-        const res = await redeemPromoCode(actorUid, currentAccount, rawCode);
-        await refreshAccountAndActivity();
-        setRewardModal({
-          title: 'রিডিম কোড সফল!',
-          body: `${res.code} কোড থেকে আপনার ওয়ালেটে +৳${fmtAmount(res.amount)} যোগ হয়েছে।`,
-        });
-        showToast(`রিডিম কোড সফল! +৳${fmtAmount(res.amount)} যোগ হয়েছে`, 'ok');
-        return res;
-      } finally {
-        walletActionLockRef.current = false;
-        setBusy(false);
-      }
-    },
-    [firebaseUser, actorUid, refreshAccountAndActivity, showToast]
+    [hasActiveSession, actorUid, refreshAccountAndActivity, showToast]
   );
 
   const handleToggleTheme = async () => {
     const next: ThemeMode = theme === 'dark' ? 'light' : 'dark';
     setTheme(next);
-    if (firebaseUser && actorUid) {
+    if (hasActiveSession && actorUid) {
       await updateUserTheme(actorUid, next).catch(() => {});
     }
     showToast(next === 'dark' ? 'ডার্ক মোড চালু' : 'লাইট মোড চালু');
   };
 
   const handleLogout = async () => {
-    if (firebaseUser && actorUid) {
+    if (hasActiveSession && actorUid) {
       await syncUserPresence(actorUid, false).catch(() => {});
     }
     if (tgContext) {
+      clearTelegramSessionToken();
+      tgActorUidRef.current = null;
+      setTgActorUid(null);
       setTgManualLogout(true);
       setTgAuthState('idle');
+      setAccount(null);
+      setVault(null);
+      setTransactions([]);
+      setWithdrawals([]);
+      setAccountSubmissions([]);
+      setInviteeStatus(null);
+      setReferrerClaims([]);
+      setSupportThread(null);
+      setSuspendedChatOpen(false);
+      setIsAdmin(false);
     }
     setShowAdmin(false);
     setPage('home');
-    await signOut(auth);
+    if (auth.currentUser) {
+      await signOut(auth).catch(() => {});
+    }
     showToast('সফলভাবে লগআউট সম্পন্ন হয়েছে');
   };
 
@@ -840,7 +905,7 @@ export default function App() {
     password: string;
     note?: string;
   }) => {
-    if (!firebaseUser || !actorUid || !account) return;
+    if (!hasActiveSession || !actorUid || !account) return;
     await submitAccountForSale({
       uid: actorUid,
       account,
@@ -884,7 +949,7 @@ export default function App() {
     );
   }
 
-  if (!firebaseUser || (tgContext && actorUid !== tgContext.actorUid)) {
+  if (!hasActiveSession || (tgContext && actorUid !== tgContext.actorUid)) {
     if (tgContext) {
       return (
         <main className="min-h-screen w-full bg-[var(--bg)] text-[var(--text)] flex flex-col items-center justify-center p-6">
@@ -958,7 +1023,7 @@ export default function App() {
     );
   }
 
-  if (isAdminEmail(firebaseUser.email) && !firebaseUser.emailVerified) {
+  if (!isTelegramSession && firebaseUser && isAdminEmail(firebaseUser.email) && !firebaseUser.emailVerified) {
     return (
       <>
         <EmailVerificationScreen
@@ -1346,13 +1411,13 @@ export default function App() {
               account={account}
               vault={vault}
               userEmail={
-                account.authType === 'telegram' || isInternalTelegramAuthEmail(firebaseUser.email)
+                account.authType === 'telegram' || isInternalTelegramAuthEmail(firebaseUser?.email)
                   ? account.username
                     ? `@${account.username}`
                     : account.telegramId
                       ? `TG ID: ${account.telegramId}`
                       : 'Telegram Mini App'
-                  : firebaseUser.email || ''
+                  : firebaseUser?.email || ''
               }
               isAdmin={isAdmin}
               theme={theme}

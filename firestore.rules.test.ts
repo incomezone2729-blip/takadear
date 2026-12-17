@@ -86,7 +86,7 @@ test('Dirty Dozen security invariants and tightened reward bounds are guarded in
   assert.match(rulesContent, /getAfter\(\/databases\/\$\(database\)\/documents\/referralClaims\/\$\(userId\)\)/);
   assert.match(rulesContent, /\(toFloat\(existing\(\)\.balance\) - toFloat\(incoming\(\)\.balance\)\) <= 150000\.001/);
   assert.match(rulesContent, /\(toFloat\(existing\(\)\.balance\) - toFloat\(incoming\(\)\.balance\)\) >= 99\.999/);
-  assert.match(rulesContent, /\(toFloat\(incoming\(\)\.balance\) - toFloat\(existing\(\)\.balance\)\) <= 5\.001/);
+  assert.match(rulesContent, /\(incoming\(\)\.balance - existing\(\)\.balance\) <= 5\.001/);
   assert.match(rulesContent, /function isLegacySchemaRepairAction\(userId\)/);
   assert.match(rulesContent, /function isRefCodeUpgradeToTkdAction\(userId\)/);
   assert.match(rulesContent, /\^TKD\[0-9\]\{4\}\$/);

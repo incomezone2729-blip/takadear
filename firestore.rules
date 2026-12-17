@@ -370,12 +370,10 @@ service cloud.firestore {
     }
 
     function isDailyCounterRolloverAction() {
-      return incoming().dailyDate != existing().dailyDate
-        && incoming().balance == existing().balance
-        && incoming().totalEarned == existing().totalEarned
-        && sameStreakState()
-        && sameLastSpinAt()
-        && sameLastBigSpinAt()
+      return incoming().diff(existing()).affectedKeys().hasOnly([
+          'dailyDate', 'dailySpins', 'dailyAds', 'dailyTodayEarn', 'todayEarning', 'dailyTasks', 'updatedAt'
+        ])
+        && incoming().dailyDate != existing().dailyDate
         && incoming().dailySpins == 0
         && incoming().dailyAds == 0
         && incoming().dailyTodayEarn == 0
@@ -384,10 +382,13 @@ service cloud.firestore {
     }
 
     function isDailyCheckinAction() {
-      return toFloat(incoming().balance) > toFloat(existing().balance)
-        && (toFloat(incoming().balance) - toFloat(existing().balance)) <= 5.001
-        && sameMoneyDelta(incoming().balance, existing().balance, incoming().totalEarned, existing().totalEarned)
-        && !(('streakLast' in existing()) && existing().streakLast is string && existing().streakLast == incoming().dailyDate);
+      return incoming().balance > existing().balance
+        && (incoming().balance - existing().balance) <= 5.001
+        && math.abs((incoming().balance - existing().balance) - (incoming().totalEarned - existing().totalEarned)) <= 0.001
+        && (!('streakLast' in existing()) || existing().streakLast == null || existing().streakLast != incoming().dailyDate)
+        && ('streakLast' in incoming() && incoming().streakLast == incoming().dailyDate)
+        && incoming().streakCount >= 1
+        && (!('todayEarning' in incoming()) || math.abs(incoming().todayEarning - incoming().dailyTodayEarn) <= 0.001);
     }
 
     // ===== Action Helpers for UserAccount =====

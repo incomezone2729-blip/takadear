@@ -103,14 +103,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </span>
             </div>
 
-            <div className="grid grid-cols-7 gap-1.5">
+            <div className="grid grid-cols-5 gap-2">
               {STREAK_BONUS.map((bonus, idx) => {
                 const done = idx < streakDisplay.completedInCycle;
                 const isNext = !checkedToday && idx === streakDisplay.nextIndex;
                 return (
                   <div
                     key={idx}
-                    className={`rounded-xl py-2.5 px-0.5 sm:px-1 text-center border text-[10px] sm:text-[11px] flex flex-col items-center justify-center gap-0.5 ${
+                    className={`rounded-xl py-2.5 px-1 text-center border text-[11px] flex flex-col items-center justify-center gap-0.5 ${
                       done
                         ? 'bg-emerald-500/15 border-emerald-500/40 text-[var(--emerald)] font-semibold'
                         : isNext
@@ -118,14 +118,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
                           : 'bg-[var(--surface-2)] border-transparent text-[var(--muted)]'
                     }`}
                   >
-                    <span className="font-mono-num">{toBn(idx + 1)}</span>
+                    <span className="font-mono-num">দিন {toBn(idx + 1)}</span>
                     <span className="font-mono-num">৳{fmtBnReward(bonus)}</span>
                   </div>
                 );
               })}
             </div>
             <p className="text-[11px] text-[var(--muted)] mt-2.5">
-              টানা ৭ দিন চেক-ইন করুন; একদিন মিস করলে আবার Day ১ (৳০.০৫) থেকে শুরু হবে।
+              টানা ৫ দিন চেক-ইন করুন (১ থেকে ৫ টাকা); একদিন মিস করলে আবার দিন ১ (৳১) থেকে শুরু হবে।
             </p>
           </div>
 

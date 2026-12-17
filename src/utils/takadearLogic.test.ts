@@ -246,8 +246,8 @@ test('PII masking utilities hide sensitive middle digits', () => {
   assert.equal(maskEmail('incomezone2729@gmail.com'), 'in***9@gmail.com');
 });
 
-test('Daily check-in streak progressive Day 1-7 rewards, miss reset, and display state', () => {
-  assert.deepEqual([...STREAK_BONUS], [1, 2, 3, 4, 5, 5, 5]);
+test('Daily check-in streak progressive Day 1-5 rewards, cycle wrap, miss reset, and display state', () => {
+  assert.deepEqual([...STREAK_BONUS], [1, 2, 3, 4, 5]);
   assert.equal(roundMoney(0.1 + 0.2), 0.3);
 
   const day1 = calculateNextStreak(null, 0, '2026-11-12', '2026-11-11');
@@ -265,11 +265,9 @@ test('Daily check-in streak progressive Day 1-7 rewards, miss reset, and display
   const day5 = calculateNextStreak('2026-11-11', 4, '2026-11-12', '2026-11-11');
   assert.deepEqual(day5, { alreadyChecked: false, nextCount: 5, reward: 5 });
 
+  // Day 6 wraps cleanly to Day 1 reward (1 Taka) of the next 5-day cycle
   const day6 = calculateNextStreak('2026-11-11', 5, '2026-11-12', '2026-11-11');
-  assert.deepEqual(day6, { alreadyChecked: false, nextCount: 6, reward: 5 });
-
-  const day7 = calculateNextStreak('2026-11-11', 6, '2026-11-12', '2026-11-11');
-  assert.deepEqual(day7, { alreadyChecked: false, nextCount: 7, reward: 5 });
+  assert.deepEqual(day6, { alreadyChecked: false, nextCount: 6, reward: 1 });
 
   // Missing a day resets streak back to Day 1 (1)
   const missedDay = calculateNextStreak('2026-11-09', 5, '2026-11-12', '2026-11-11');
@@ -291,10 +289,16 @@ test('Daily check-in streak progressive Day 1-7 rewards, miss reset, and display
     completedInCycle: 3,
     nextIndex: 3,
   });
-  assert.deepEqual(getActiveStreakDisplay('2026-11-12', 7, '2026-11-12', '2026-11-11'), {
+  assert.deepEqual(getActiveStreakDisplay('2026-11-12', 5, '2026-11-12', '2026-11-11'), {
     checkedToday: true,
-    effectiveCount: 7,
-    completedInCycle: 7,
+    effectiveCount: 5,
+    completedInCycle: 5,
+    nextIndex: -1,
+  });
+  assert.deepEqual(getActiveStreakDisplay('2026-11-12', 6, '2026-11-12', '2026-11-11'), {
+    checkedToday: true,
+    effectiveCount: 6,
+    completedInCycle: 1,
     nextIndex: -1,
   });
 
@@ -517,8 +521,8 @@ test('Wallet balance arithmetic remains exact without floating-point glitches', 
   for (const r of STREAK_BONUS) {
     wallet = computeNextWalletState(wallet.balance, wallet.totalEarned, r);
   }
-  assert.equal(wallet.balance, 25);
-  assert.equal(wallet.totalEarned, 25);
+  assert.equal(wallet.balance, 15);
+  assert.equal(wallet.totalEarned, 15);
 
   // 200 sequential small earnings of 0.05 and 0.15 must stay exact to the paisa
   let many = computeNextWalletState(0, 0, 0);

@@ -2095,8 +2095,6 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardData> {
       wdSnap,
       subSnap,
       claimsSnap,
-      redeemCodesSnap,
-      redeemClaimsSnap,
       accountSellSettings,
       referralSettings,
       withdrawalSettings,
@@ -2105,8 +2103,6 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardData> {
       getDocs(query(collection(db, 'withdrawals'), limit(150))),
       getDocs(query(collection(db, 'accountSubmissions'), limit(150))),
       getDocs(query(collection(db, 'referralClaims'), limit(200))),
-      getDocs(query(collection(db, 'redeemCodes'), limit(150))),
-      getDocs(query(collection(db, 'redeemClaims'), limit(300))),
       fetchAccountSellSettings(),
       fetchReferralSettings(),
       fetchWithdrawalSettings(),
@@ -2237,42 +2233,8 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardData> {
       })
       .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
 
-    const redeemCodes: RedeemCodeRecord[] = redeemCodesSnap.docs
-      .map((d) => {
-        const data = d.data();
-        const ms = timestampToMs(data.createdAt);
-        return {
-          id: d.id,
-          code: String(data.code || d.id),
-          amount: roundMoney(Number(data.amount || 0)),
-          maxUses: Math.trunc(Number(data.maxUses || 1)),
-          claimedCount: Math.trunc(Number(data.claimedCount || 0)),
-          active: data.active !== false,
-          note: typeof data.note === 'string' && data.note.trim() ? data.note.trim() : null,
-          createdBy: String(data.createdBy || ''),
-          createdAtMs: ms,
-          dateLabel: formatBnDate(new Date(ms)),
-        };
-      })
-      .sort((a, b) => b.createdAtMs - a.createdAtMs);
-
-    const redeemClaims: RedeemClaimRecord[] = redeemClaimsSnap.docs
-      .map((d) => {
-        const data = d.data();
-        const ms = timestampToMs(data.createdAt);
-        return {
-          id: d.id,
-          code: String(data.code || ''),
-          userId: String(data.userId || ''),
-          userName: String(data.userName || 'ব্যবহারকারী'),
-          amount: roundMoney(Number(data.amount || 0)),
-          receiptId: String(data.receiptId || ''),
-          receiptSignature: String(data.receiptSignature || ''),
-          createdAtMs: ms,
-          dateLabel: formatBnDate(new Date(ms)),
-        };
-      })
-      .sort((a, b) => b.createdAtMs - a.createdAtMs);
+    const redeemCodes: RedeemCodeRecord[] = [];
+    const redeemClaims: RedeemClaimRecord[] = [];
 
     const userLookup = new Map<string, UserAccount>();
     const userLookupByRefCode = new Map<string, UserAccount>();

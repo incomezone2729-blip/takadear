@@ -4,7 +4,7 @@ export const FRIEND_REFERRAL_BONUS = 1;
 export const REFERRAL_MIN_TASKS = 1;
 export const MIN_WITHDRAW = 100;
 export const MIN_WITHDRAW_REFERRALS = 5;
-export const STREAK_BONUS = [1, 2, 3, 4, 5, 5, 5] as const;
+export const STREAK_BONUS = [1, 2, 3, 4, 5] as const;
 
 export const ADMIN_EMAILS = ['incomezone2729@gmail.com'] as const;
 

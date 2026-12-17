@@ -7,48 +7,36 @@ import {
   CheckCircle2,
   Clock,
   Copy,
-  Edit3,
   Globe,
   Link2,
   LogOut,
   Mail,
   MessageCircle,
   Network,
-  Pause,
   Phone,
-  Play,
-  Plus,
   RefreshCw,
   Save,
   Search,
   ShieldCheck,
   SlidersHorizontal,
-  Sparkles,
-  Ticket,
-  Trash2,
   Users,
   X,
 } from 'lucide-react';
 import {
   adminAdjustUserBalance,
-  adminCreateRedeemCode,
-  adminDeleteRedeemCode,
   adminReviewAccountSubmission,
   adminSaveAccountSellSettings,
   adminSaveReferralSettings,
   adminSaveWithdrawalSettings,
   adminSetUserSuspension,
-  adminUpdateRedeemCode,
   adminUpdateWithdrawalStatus,
   fetchAdminDashboardData,
   fetchUserActivity,
-  generateRandomRedeemCode,
   subscribeAdminSupportThreads,
   subscribeAdminUsersLive,
   subscribeUserPrivateVault,
   type AccountSubmissionRecord,
   type AdminDashboardData,
-  type RedeemCodeRecord,
   type SupportThreadRecord,
   type TransactionRecord,
   type UserAccount,
@@ -71,10 +59,8 @@ import {
   fmtBnReward,
   formatAppErrorMessage,
   isUserActiveOnline,
-  normalizeRedeemCodeInput,
   toBn,
   validateAdminBalanceDelta,
-  validateRedeemCodeConfig,
   validateReferralSettings,
   validateTaskSellSettings,
   validateWithdrawalSettings,
@@ -102,7 +88,6 @@ type AdminTab =
   | 'overview'
   | 'tasks'
   | 'submissions'
-  | 'redeem'
   | 'users'
   | 'support'
   | 'tx'
@@ -159,17 +144,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
   });
   const [rejectTarget, setRejectTarget] = useState<AccountSubmissionRecord | null>(null);
   const [rejectNote, setRejectNote] = useState('');
-
-  // Redeem Code Form & Edit States
-  const [redeemCodeInput, setRedeemCodeInput] = useState(() => generateRandomRedeemCode());
-  const [redeemAmount, setRedeemAmount] = useState('10');
-  const [redeemMaxUses, setRedeemMaxUses] = useState('50');
-  const [redeemNote, setRedeemNote] = useState('');
-  const [editingRedeemCode, setEditingRedeemCode] = useState<RedeemCodeRecord | null>(null);
-  const [editRedeemAmount, setEditRedeemAmount] = useState('10');
-  const [editRedeemMaxUses, setEditRedeemMaxUses] = useState('50');
-  const [editRedeemActive, setEditRedeemActive] = useState(true);
-  const [editRedeemNote, setEditRedeemNote] = useState('');
 
   const [selectedUserUid, setSelectedUserUid] = useState<string | null>(null);
   const [selectedUserLiveVault, setSelectedUserLiveVault] = useState<{
@@ -454,109 +428,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
     }
   };
 
-  const handleCreateRedeemCode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const amountNum = Number(redeemAmount);
-    const maxUsesNum = Number(redeemMaxUses);
-    const errMsg = validateRedeemCodeConfig({
-      code: redeemCodeInput,
-      amount: amountNum,
-      maxUses: maxUsesNum,
-      note: redeemNote,
-    });
-    if (errMsg) {
-      onToast(errMsg, 'err');
-      return;
-    }
-    setBusyAction(true);
-    try {
-      const created = await adminCreateRedeemCode({
-        adminUid,
-        code: redeemCodeInput,
-        amount: amountNum,
-        maxUses: maxUsesNum,
-        note: redeemNote,
-      });
-      onToast(`রিডিম কোড "${created.code}" তৈরি হয়েছে (৳${fmtAmount(created.amount)})`, 'ok');
-      setRedeemCodeInput(generateRandomRedeemCode());
-      setRedeemNote('');
-      await load();
-    } catch (err) {
-      onToast(formatAppErrorMessage(err, 'রিডিম কোড তৈরি করা যায়নি'), 'err');
-    } finally {
-      setBusyAction(false);
-    }
-  };
-
-  const handleToggleRedeemActive = async (item: RedeemCodeRecord) => {
-    setBusyAction(true);
-    try {
-      await adminUpdateRedeemCode(item.id, {
-        amount: item.amount,
-        maxUses: item.maxUses,
-        active: !item.active,
-        note: item.note,
-      });
-      onToast(
-        !item.active
-          ? `রিডিম কোড "${item.code}" পুনরায় চালু হয়েছে`
-          : `রিডিম কোড "${item.code}" সাময়িক বন্ধ করা হয়েছে`,
-        'ok'
-      );
-      await load();
-    } catch (err) {
-      onToast(formatAppErrorMessage(err, 'রিডিম কোড আপডেট ব্যর্থ'), 'err');
-    } finally {
-      setBusyAction(false);
-    }
-  };
-
-  const handleSaveEditRedeem = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingRedeemCode) return;
-    const amt = Number(editRedeemAmount);
-    const limitVal = Number(editRedeemMaxUses);
-    const errMsg = validateRedeemCodeConfig({
-      code: editingRedeemCode.code,
-      amount: amt,
-      maxUses: limitVal,
-      note: editRedeemNote,
-    });
-    if (errMsg) {
-      onToast(errMsg, 'err');
-      return;
-    }
-    setBusyAction(true);
-    try {
-      await adminUpdateRedeemCode(editingRedeemCode.id, {
-        amount: amt,
-        maxUses: limitVal,
-        active: editRedeemActive,
-        note: editRedeemNote,
-      });
-      onToast(`রিডিম কোড "${editingRedeemCode.code}" আপডেট হয়েছে`, 'ok');
-      setEditingRedeemCode(null);
-      await load();
-    } catch (err) {
-      onToast(formatAppErrorMessage(err, 'রিডিম কোড আপডেট করা যায়নি'), 'err');
-    } finally {
-      setBusyAction(false);
-    }
-  };
-
-  const handleDeleteRedeemCode = async (item: RedeemCodeRecord) => {
-    setBusyAction(true);
-    try {
-      await adminDeleteRedeemCode(item.id);
-      onToast(`রিডিম কোড "${item.code}" মুছে ফেলা হয়েছে`, 'gold');
-      await load();
-    } catch (err) {
-      onToast(formatAppErrorMessage(err, 'রিডিম কোড মুছে ফেলা যায়নি'), 'err');
-    } finally {
-      setBusyAction(false);
-    }
-  };
-
   const users: UserAccount[] = (data?.users || []).map((u) => {
     const live = liveUserMap.get(u.uid);
     if (!live) return u;
@@ -619,9 +490,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const txs = data?.recentTransactions || [];
   const submissions = data?.submissions || [];
   const referralClaims = data?.referralClaims || [];
-  const redeemCodes = data?.redeemCodes || [];
-  const redeemClaims = data?.redeemClaims || [];
-  const activeRedeemCount = redeemCodes.filter((c) => c.active && c.claimedCount < c.maxUses).length;
 
   const getReferralCategory = (claim: (typeof referralClaims)[number]): 'পেন্ডিং' | 'এপ্রুভ' | 'রিজেক্ট' => {
     if (claim.displayStatus === 'এক্টিভ') return 'এপ্রুভ';
@@ -747,7 +615,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
               ['overview', 'ওভারভিউ'],
               ['tasks', 'রেফারেল কন্ট্রোল'],
               ['submissions', `অ্যাকাউন্ট সেল (${toBn(pendingSubmissions.length)})`],
-              ['redeem', `রিডিম কোড (${toBn(activeRedeemCount)})`],
               ['users', `ব্যবহারকারী (${toBn(users.length)})`],
               [
                 'support',
@@ -1341,257 +1208,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 )}
               </div>
             </div>
-          </div>
-        )}
-
-        {tab === 'redeem' && data && (
-          <div className="space-y-6">
-            <form
-              onSubmit={handleCreateRedeemCode}
-              className="rounded-3xl bg-[var(--surface)] border border-[var(--border)] p-5 sm:p-6 space-y-5"
-            >
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-amber-500/15 text-[var(--gold)] flex items-center justify-center shrink-0">
-                    <Ticket className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h2 className="text-base font-bold">নতুন রিডিম কোড তৈরি করুন</h2>
-                    <p className="text-xs text-[var(--muted)]">
-                      কোডের অ্যামাউন্ট এবং সর্বোচ্চ কতজন ইউজার ক্লেইম করতে পারবে তা নির্ধারণ করুন (একজন ইউজার সর্বোচ্চ ১ বার ক্লেইম করতে পারবে)
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="submit"
-                  disabled={busyAction}
-                  className="min-h-[42px] px-4 py-2 rounded-xl bg-[var(--primary)] text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>রিডিম কোড তৈরি করুন</span>
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="sm:col-span-2">
-                  <label htmlFor="redeem-code-input" className="block text-xs text-[var(--muted)] mb-1">
-                    রিডিম কোড (৩-৩২ অক্ষর)
-                  </label>
-                  <div className="flex gap-2">
-                    <input
-                      id="redeem-code-input"
-                      type="text"
-                      maxLength={32}
-                      value={redeemCodeInput}
-                      onChange={(e) => setRedeemCodeInput(normalizeRedeemCodeInput(e.target.value))}
-                      placeholder="যেমন: TKD-EID50"
-                      className="flex-1 min-h-[42px] px-3.5 py-2 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-sm font-mono-num uppercase tracking-wider focus:outline-none focus:border-[var(--primary)]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setRedeemCodeInput(generateRandomRedeemCode())}
-                      className="min-h-[42px] px-3 py-2 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] hover:border-[var(--primary)] text-xs font-semibold flex items-center gap-1 cursor-pointer shrink-0"
-                    >
-                      <Sparkles className="w-3.5 h-3.5 text-[var(--gold)]" />
-                      <span>অটো কোড</span>
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <label htmlFor="redeem-amount-input" className="block text-xs text-[var(--muted)] mb-1">
-                    বোনাস অ্যামাউন্ট (৳)
-                  </label>
-                  <input
-                    id="redeem-amount-input"
-                    type="number"
-                    min="0.05"
-                    max="100000"
-                    step="0.05"
-                    value={redeemAmount}
-                    onChange={(e) => setRedeemAmount(e.target.value)}
-                    className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-sm font-mono-num focus:outline-none focus:border-[var(--primary)]"
-                  />
-                </div>
-
-                <div>
-                  <label htmlFor="redeem-limit-input" className="block text-xs text-[var(--muted)] mb-1">
-                    ক্লেইম লিমিট (সর্বোচ্চ কতজন)
-                  </label>
-                  <input
-                    id="redeem-limit-input"
-                    type="number"
-                    min="1"
-                    max="100000"
-                    step="1"
-                    value={redeemMaxUses}
-                    onChange={(e) => setRedeemMaxUses(e.target.value)}
-                    className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-sm font-mono-num focus:outline-none focus:border-[var(--primary)]"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label htmlFor="redeem-note-input" className="block text-xs text-[var(--muted)] mb-1">
-                  অ্যাডমিন নোট (ঐচ্ছিক)
-                </label>
-                <input
-                  id="redeem-note-input"
-                  type="text"
-                  maxLength={200}
-                  value={redeemNote}
-                  onChange={(e) => setRedeemNote(e.target.value)}
-                  placeholder="যেমন: টেলিগ্রাম চ্যানেল স্পেশাল রিডিম কোড"
-                  className="w-full min-h-[40px] px-3.5 py-2 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-xs focus:outline-none focus:border-[var(--primary)]"
-                />
-              </div>
-            </form>
-
-            {/* Redeem Codes List */}
-            <section className="rounded-3xl bg-[var(--surface)] border border-[var(--border)] p-5 sm:p-6 space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-base font-bold">সকল রিডিম কোড ({toBn(redeemCodes.length)})</h3>
-                  <p className="text-xs text-[var(--muted)]">
-                    সক্রিয়: {toBn(activeRedeemCount)} টি · মোট ক্লেইম সম্পন্ন: {toBn(redeemClaims.length)} বার
-                  </p>
-                </div>
-              </div>
-
-              {redeemCodes.length === 0 ? (
-                <div className="p-8 text-center text-sm text-[var(--muted)]">
-                  এখনো কোনো রিডিম কোড তৈরি করা হয়নি
-                </div>
-              ) : (
-                <div className="rounded-2xl bg-[var(--surface-2)] border border-[var(--border)] divide-y divide-[var(--border)]">
-                  {redeemCodes.map((item) => {
-                    const isLimitReached = item.claimedCount >= item.maxUses;
-                    const progressPct = Math.min(
-                      100,
-                      Math.round((item.claimedCount / Math.max(1, item.maxUses)) * 100)
-                    );
-                    return (
-                      <div
-                        key={item.id}
-                        className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
-                      >
-                        <div className="min-w-0 space-y-1.5 flex-1">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="px-2.5 py-1 rounded-lg bg-[var(--surface)] border border-[var(--border)] font-mono-num text-sm font-bold text-[var(--primary)]">
-                              {item.code}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => copyText(item.code, 'রিডিম কোড')}
-                              className="min-h-[28px] px-2 py-0.5 rounded-md bg-[var(--surface)] border border-[var(--border)] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <Copy className="w-3 h-3" />
-                              <span>কপি</span>
-                            </button>
-                            <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-[var(--emerald)] text-xs font-mono-num font-bold">
-                              ৳{fmtAmount(item.amount)}
-                            </span>
-                            <span
-                              className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
-                                !item.active
-                                  ? 'bg-rose-500/15 text-[var(--danger)]'
-                                  : isLimitReached
-                                    ? 'bg-amber-500/15 text-[var(--gold)]'
-                                    : 'bg-emerald-500/15 text-[var(--emerald)]'
-                              }`}
-                            >
-                              {!item.active ? 'বন্ধ' : isLimitReached ? 'লিমিট পূর্ণ' : 'এক্টিভ'}
-                            </span>
-                          </div>
-
-                          <div className="flex items-center gap-3 text-xs text-[var(--muted)] flex-wrap">
-                            <span className="font-mono-num">
-                              ক্লেইম: <strong className="text-[var(--text)]">{toBn(item.claimedCount)}</strong> / {toBn(item.maxUses)} জন ({toBn(progressPct)}%)
-                            </span>
-                            <span>· {item.dateLabel}</span>
-                            {item.note && <span>· {item.note}</span>}
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                          <button
-                            type="button"
-                            disabled={busyAction}
-                            onClick={() => void handleToggleRedeemActive(item)}
-                            className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
-                              item.active
-                                ? 'bg-amber-500/15 text-[var(--gold)]'
-                                : 'bg-emerald-500/15 text-[var(--emerald)]'
-                            }`}
-                          >
-                            {item.active ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                            <span>{item.active ? 'বন্ধ করুন' : 'চালু করুন'}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            disabled={busyAction}
-                            onClick={() => {
-                              setEditingRedeemCode(item);
-                              setEditRedeemAmount(String(item.amount));
-                              setEditRedeemMaxUses(String(item.maxUses));
-                              setEditRedeemActive(item.active);
-                              setEditRedeemNote(item.note || '');
-                            }}
-                            className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-xs font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                            <span>এডিট</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            disabled={busyAction}
-                            onClick={() => void handleDeleteRedeemCode(item)}
-                            className="min-h-[36px] px-3 py-1.5 rounded-lg bg-rose-500/15 text-[var(--danger)] text-xs font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>মুছুন</span>
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
-
-            {/* Recent Redeem Claims History */}
-            <section className="rounded-3xl bg-[var(--surface)] border border-[var(--border)] p-5 sm:p-6 space-y-3">
-              <h3 className="text-base font-bold">সাম্প্রতিক রিডিম ক্লেইম ({toBn(redeemClaims.length)})</h3>
-              {redeemClaims.length === 0 ? (
-                <div className="p-6 text-center text-sm text-[var(--muted)]">
-                  এখনো কোনো ইউজার রিডিম কোড ক্লেইম করেনি
-                </div>
-              ) : (
-                <div className="rounded-2xl bg-[var(--surface-2)] border border-[var(--border)] divide-y divide-[var(--border)]">
-                  {redeemClaims.slice(0, 40).map((claim) => (
-                    <div key={claim.id} className="px-4 py-3 flex items-center justify-between gap-3 text-xs">
-                      <div className="min-w-0">
-                        <div className="font-bold flex items-center gap-2 flex-wrap">
-                          {renderLiveGreenDot(isUidLiveOnline(claim.userId))}
-                          <span>{claim.userName}</span>
-                          <span className="px-2 py-0.5 rounded bg-[var(--surface)] border border-[var(--border)] font-mono-num text-[var(--primary)]">
-                            {claim.code}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-[var(--muted)] font-mono-num mt-0.5">
-                          {claim.dateLabel} · {claim.receiptId}
-                        </p>
-                      </div>
-                      <span className="font-mono-num font-bold text-[var(--emerald)] shrink-0">
-                        +৳{fmtAmount(claim.amount)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
           </div>
         )}
 
@@ -3314,90 +2930,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 className="flex-1 min-h-[42px] rounded-xl bg-[var(--danger)] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
               >
                 {busyAction ? 'প্রসেসিং...' : 'সাসপেন্ড নিশ্চিত করুন'}
-              </button>
-            </div>
-          </form>
-        )}
-      </Modal>
-
-      <Modal
-        open={editingRedeemCode !== null}
-        onClose={() => setEditingRedeemCode(null)}
-        title={`রিডিম কোড এডিট · ${editingRedeemCode?.code || ''}`}
-      >
-        {editingRedeemCode && (
-          <form onSubmit={handleSaveEditRedeem} className="space-y-4">
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label htmlFor="edit-redeem-amt" className="block text-xs text-[var(--muted)] mb-1">
-                  বোনাস অ্যামাউন্ট (৳)
-                </label>
-                <input
-                  id="edit-redeem-amt"
-                  type="number"
-                  min="0.05"
-                  max="100000"
-                  step="0.05"
-                  value={editRedeemAmount}
-                  onChange={(e) => setEditRedeemAmount(e.target.value)}
-                  className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-sm font-mono-num"
-                />
-              </div>
-              <div>
-                <label htmlFor="edit-redeem-limit" className="block text-xs text-[var(--muted)] mb-1">
-                  ক্লেইম লিমিট (জন)
-                </label>
-                <input
-                  id="edit-redeem-limit"
-                  type="number"
-                  min="1"
-                  max="100000"
-                  step="1"
-                  value={editRedeemMaxUses}
-                  onChange={(e) => setEditRedeemMaxUses(e.target.value)}
-                  className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-sm font-mono-num"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label htmlFor="edit-redeem-note" className="block text-xs text-[var(--muted)] mb-1">
-                নোট (ঐচ্ছিক)
-              </label>
-              <input
-                id="edit-redeem-note"
-                type="text"
-                maxLength={200}
-                value={editRedeemNote}
-                onChange={(e) => setEditRedeemNote(e.target.value)}
-                className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-xs"
-              />
-            </div>
-
-            <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
-              <input
-                type="checkbox"
-                checked={editRedeemActive}
-                onChange={(e) => setEditRedeemActive(e.target.checked)}
-                className="w-4 h-4 accent-[var(--primary)]"
-              />
-              <span>রিডিম কোড চালু রাখুন</span>
-            </label>
-
-            <div className="flex gap-2.5">
-              <button
-                type="button"
-                onClick={() => setEditingRedeemCode(null)}
-                className="flex-1 min-h-[42px] rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-xs font-semibold cursor-pointer"
-              >
-                বাতিল
-              </button>
-              <button
-                type="submit"
-                disabled={busyAction}
-                className="flex-1 min-h-[42px] rounded-xl bg-[var(--primary)] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
-              >
-                {busyAction ? 'সেভ হচ্ছে...' : 'আপডেট সেভ করুন'}
               </button>
             </div>
           </form>
