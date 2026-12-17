@@ -100,6 +100,35 @@
           "type": "string",
           "maxLength": 32
         },
+        "authType": {
+          "type": "string",
+          "enum": ["telegram", "email"]
+        },
+        "telegramId": {
+          "type": "string",
+          "maxLength": 24,
+          "pattern": "^[0-9]+$"
+        },
+        "username": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "todayEarning": {
+          "type": "number"
+        },
+        "referralCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "referralCount": {
+          "type": "integer"
+        },
+        "lastActive": {
+          "type": "string",
+          "format": "date-time"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   decryptSensitiveData,
+  deriveTelegramFirebaseCredentials,
   encryptSensitiveData,
   signTransactionPayload,
 } from './src/server/crypto.ts';
@@ -14,8 +15,10 @@ import {
 } from './src/server/firebaseAuthVerify.ts';
 import {
   ADMIN_ONLY_TELEGRAM_EVENTS,
+  parseTelegramUnsafeMiniAppInput,
   sendTelegramNotification,
   validateTelegramNotificationBody,
+  verifyTelegramWebAppInitData,
   type TelegramNotificationPayload,
 } from './src/server/telegram.ts';
 import {
@@ -28,9 +31,12 @@ import {
 } from './src/server/httpHelpers.ts';
 import {
   isAdminEmail,
+  isInternalTelegramAuthEmail,
   maskEmail,
   maskPhoneNumber,
   MIN_WITHDRAW,
+  resolveActorUidFromAuthUser,
+  sanitizeReferralCodeInput,
   STREAK_BONUS,
 } from './src/utils/takadearLogic.ts';
 
@@ -58,6 +64,10 @@ interface AuthenticatedRequest extends Request {
 
 function checkCallerIsAdmin(user: VerifiedFirebaseToken): boolean {
   return Boolean(user.emailVerified && isAdminEmail(user.email));
+}
+
+function resolveActorUidFromVerifiedToken(user: VerifiedFirebaseToken): string {
+  return resolveActorUidFromAuthUser({ uid: user.uid, email: user.email });
 }
 
 async function requireFirebaseAuth(
@@ -114,15 +124,82 @@ async function createServer() {
   app.post('/api/auth/session', requireFirebaseAuth, (req: AuthenticatedRequest, res) => {
     const user = req.firebaseUser!;
     const admin = checkCallerIsAdmin(user);
+    const actorUid = resolveActorUidFromVerifiedToken(user);
+    const isTg = isInternalTelegramAuthEmail(user.email);
     res.json({
       verified: true,
       uid: user.uid,
-      emailMasked: user.email ? maskEmail(user.email) : null,
+      actorUid,
+      authType: isTg ? 'telegram' : 'email',
+      emailMasked: user.email && !isTg ? maskEmail(user.email) : null,
       emailVerified: user.emailVerified,
       isAdmin: admin,
       expiresAt: user.expiresAt,
     });
   });
+
+  // 2a. Telegram Mini App auto-authentication exchange (verifies initData via HMAC-SHA256 when bot token configured)
+  app.post(
+    '/api/auth/telegram',
+    asyncHandler((req: Request, res: Response) => {
+      const body = safeBodyObject(req.body);
+      const rawInitData = typeof body.initData === 'string' ? body.initData.trim() : '';
+      const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+
+      let verifiedPayload;
+      let verifiedByBotToken = false;
+
+      if (botToken) {
+        if (!rawInitData) {
+          res.status(401).json({ error: 'Telegram Mini App initData is required' });
+          return;
+        }
+        const verified = verifyTelegramWebAppInitData(rawInitData, botToken);
+        if (!verified.ok) {
+          res.status(401).json({ error: verified.error });
+          return;
+        }
+        verifiedPayload = verified.data;
+        verifiedByBotToken = true;
+      } else {
+        if (process.env.NODE_ENV === 'production') {
+          res.status(503).json({
+            error: 'Server TELEGRAM_BOT_TOKEN is not configured for Telegram Mini App authentication',
+          });
+          return;
+        }
+        const parsedUnsafe = parseTelegramUnsafeMiniAppInput({
+          initData: rawInitData,
+          unsafeUser: body.unsafeUser,
+          startParam: body.startParam,
+        });
+        if (!parsedUnsafe) {
+          res.status(400).json({ error: 'Valid Telegram Mini App user context is required' });
+          return;
+        }
+        verifiedPayload = parsedUnsafe;
+      }
+
+      const fallbackStart = sanitizeReferralCodeInput(
+        typeof body.startParam === 'string' ? body.startParam : ''
+      );
+      const startParam = verifiedPayload.startParam || fallbackStart;
+      const credentials = deriveTelegramFirebaseCredentials(verifiedPayload.telegramId);
+
+      res.json({
+        ok: true,
+        actorUid: credentials.actorUid,
+        telegramId: credentials.telegramId,
+        authEmail: credentials.authEmail,
+        authPassword: credentials.authPassword,
+        firstName: verifiedPayload.firstName,
+        lastName: verifiedPayload.lastName,
+        username: verifiedPayload.username,
+        startParam,
+        verifiedByBotToken,
+      });
+    })
+  );
 
   // 2b. Authenticated client network/IP detection (behind trusted proxy / Cloud Run / Render)
   app.post('/api/session/network', requireFirebaseAuth, (req: AuthenticatedRequest, res) => {
@@ -185,7 +262,8 @@ async function createServer() {
         return;
       }
 
-      const callerIsOwner = Boolean(ownerUid && ownerUid === user.uid);
+      const actorUid = resolveActorUidFromVerifiedToken(user);
+      const callerIsOwner = Boolean(ownerUid && (ownerUid === user.uid || ownerUid === actorUid));
       const callerIsAdmin = callerIsOwner ? false : checkCallerIsAdmin(user);
 
       if (!callerIsAdmin && !callerIsOwner) {
@@ -301,8 +379,9 @@ async function createServer() {
         return;
       }
 
+      const actorUid = resolveActorUidFromVerifiedToken(user);
       const signed = signTransactionPayload({
-        uid: user.uid,
+        uid: actorUid,
         action,
         amount: numericAmount,
       });
@@ -347,10 +426,12 @@ async function createServer() {
         return;
       }
 
+      const actorUid = resolveActorUidFromVerifiedToken(user);
+      const isTg = isInternalTelegramAuthEmail(user.email);
       const payload: TelegramNotificationPayload = {
         ...validated.event,
-        uid: user.uid,
-        emailMasked: user.email ? maskEmail(user.email) : null,
+        uid: actorUid,
+        emailMasked: user.email && !isTg ? maskEmail(user.email) : null,
       };
 
       const result = await sendTelegramNotification(payload);

@@ -260,3 +260,34 @@ export function verifyAdWatchSessionToken(
   return { ok: true, nonce: parsed.nonce, elapsedMs };
 }
 
+export interface DerivedTelegramCredentials {
+  actorUid: string;
+  telegramId: string;
+  authEmail: string;
+  authPassword: string;
+}
+
+export function deriveTelegramFirebaseCredentials(telegramId: string): DerivedTelegramCredentials {
+  const cleanId = telegramId.trim();
+  if (!/^[1-9]\d{0,18}$/.test(cleanId)) {
+    throw new Error('Invalid Telegram user ID');
+  }
+  const signingKey = getSigningKey();
+  const shortTag = crypto
+    .createHmac('sha256', signingKey)
+    .update(`tg-email:${cleanId}`)
+    .digest('hex')
+    .slice(0, 12);
+  const authPassword = crypto
+    .createHmac('sha256', signingKey)
+    .update(`tg-pass:${cleanId}`)
+    .digest('base64url')
+    .slice(0, 32);
+
+  return {
+    actorUid: `tg_${cleanId}`,
+    telegramId: cleanId,
+    authEmail: `tg_${cleanId}-${shortTag}@tg.takadear.app`,
+    authPassword,
+  };
+}

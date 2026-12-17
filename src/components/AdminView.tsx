@@ -57,6 +57,7 @@ import {
 import { fetchAdminSecurityStatus, type AdminSecurityStatus } from '../services/secureApi';
 import {
   buildReferralLink,
+  buildReferralLinkForUser,
   calculateWithdrawalTotal,
   DEFAULT_ACCOUNT_SELL_SETTINGS,
   DEFAULT_REFERRAL_SETTINGS,
@@ -1944,17 +1945,33 @@ export const AdminView: React.FC<AdminViewProps> = ({
                         )}
                       </div>
                       <div className="text-xs text-[var(--primary)] font-mono-num mt-0.5 flex items-center gap-1.5 flex-wrap">
-                        <Mail className="w-3.5 h-3.5 shrink-0" />
-                        <span className="break-all">{u.email || 'ইমেইল সিঙ্ক হয়নি'}</span>
-                        {u.email && (
-                          <button
-                            type="button"
-                            onClick={() => copyText(u.email || '', 'ইমেইল')}
-                            className="px-1.5 py-0.5 rounded bg-[var(--surface-2)] border border-[var(--border)] text-[10px] font-semibold text-[var(--text)] inline-flex items-center gap-1 cursor-pointer shrink-0"
-                          >
-                            <Copy className="w-2.5 h-2.5" />
-                            <span>কপি</span>
-                          </button>
+                        {u.authType === 'telegram' ? (
+                          <>
+                            <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 text-[10px] font-bold">
+                              Telegram
+                            </span>
+                            <span className="break-all">
+                              {u.username ? `@${u.username}` : `TG ${u.telegramId || u.uid.replace(/^tg_/, '')}`}
+                            </span>
+                            {u.telegramId && (
+                              <span className="text-[var(--muted)] shrink-0">· ID: {u.telegramId}</span>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            <Mail className="w-3.5 h-3.5 shrink-0" />
+                            <span className="break-all">{u.email || 'ইমেইল সিঙ্ক হয়নি'}</span>
+                            {u.email && (
+                              <button
+                                type="button"
+                                onClick={() => copyText(u.email || '', 'ইমেইল')}
+                                className="px-1.5 py-0.5 rounded bg-[var(--surface-2)] border border-[var(--border)] text-[10px] font-semibold text-[var(--text)] inline-flex items-center gap-1 cursor-pointer shrink-0"
+                              >
+                                <Copy className="w-2.5 h-2.5" />
+                                <span>কপি</span>
+                              </button>
+                            )}
+                          </>
                         )}
                         {u.phone && <span className="text-[var(--muted)] shrink-0">· 📞 {u.phone}</span>}
                       </div>
@@ -2536,11 +2553,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
         {selectedUser && (() => {
           const userEmail = selectedUser.email || '';
           const userPhone = selectedUser.phone || '';
-          const userReferralLink = buildReferralLink(
-            selectedUser.refCode,
-            data?.referralSettings.referralDomain,
-            typeof window !== 'undefined' ? window.location.origin : undefined
-          );
+          const userReferralLink = buildReferralLinkForUser({
+            refCode: selectedUser.refCode,
+            authType: selectedUser.authType,
+            referralDomain: data?.referralSettings.referralDomain,
+            fallbackOrigin: typeof window !== 'undefined' ? window.location.origin : undefined,
+          });
           const referrerUser = selectedUser.referredBy
             ? users.find((x) => x.refCode.toUpperCase() === selectedUser.referredBy?.toUpperCase()) || null
             : null;
@@ -2580,12 +2598,23 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs text-[var(--muted)] flex items-center gap-1.5">
                       <Mail className="w-3.5 h-3.5 text-[var(--primary)]" />
-                      <span>অ্যাকাউন্টের ইমেইল</span>
+                      <span>
+                        {selectedUser.authType === 'telegram' ? 'টেলিগ্রাম মিনি অ্যাপ অ্যাকাউন্ট' : 'অ্যাকাউন্টের ইমেইল'}
+                      </span>
                     </span>
-                    {userEmail && (
+                    {(userEmail || selectedUser.telegramId || selectedUser.username) && (
                       <button
                         type="button"
-                        onClick={() => copyText(userEmail, 'ইমেইল')}
+                        onClick={() =>
+                          copyText(
+                            selectedUser.authType === 'telegram'
+                              ? selectedUser.username
+                                ? `@${selectedUser.username}`
+                                : selectedUser.telegramId || selectedUser.uid
+                              : userEmail,
+                            selectedUser.authType === 'telegram' ? 'টেলিগ্রাম আইডি' : 'ইমেইল'
+                          )
+                        }
                         className="text-[11px] font-semibold text-[var(--primary)] flex items-center gap-1 cursor-pointer"
                       >
                         <Copy className="w-3 h-3" />
@@ -2594,7 +2623,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     )}
                   </div>
                   <p className="text-sm font-bold font-mono-num break-all text-[var(--text)] mt-0.5">
-                    {userEmail || 'ইমেইল সিঙ্ক হয়নি (ইউজার লগইন করলে আপডেট হবে)'}
+                    {selectedUser.authType === 'telegram'
+                      ? `${selectedUser.username ? `@${selectedUser.username} · ` : ''}Telegram ID: ${selectedUser.telegramId || selectedUser.uid.replace(/^tg_/, '')}`
+                      : userEmail || 'ইমেইল সিঙ্ক হয়নি (ইউজার লগইন করলে আপডেট হবে)'}
                   </p>
                 </div>
 

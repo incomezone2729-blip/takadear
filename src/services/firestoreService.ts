@@ -26,6 +26,8 @@ import {
   analyzeLegacyUserAccount,
   calculateNextStreak,
   calculateWithdrawalTotal,
+  cleanTelegramId,
+  cleanTelegramUsername,
   computeNextWalletState,
   computeRewardCreditState,
   DEFAULT_ACCOUNT_SELL_SETTINGS,
@@ -35,9 +37,11 @@ import {
   evaluateReferralTaskProgress,
   fmtAmount,
   formatBnDate,
+  formatTelegramMaskedLabel,
   generateRandomTkdRefCode,
   generateRefCode,
   getReferralDisplayStatus,
+  isInternalTelegramAuthEmail,
   isReferralApprovedTaskQualified,
   isTkdRefCode,
   isValidRedeemCodeFormat,
@@ -49,6 +53,7 @@ import {
   normalizeRedeemCodeInput,
   normalizeReferralDomain,
   REFERRAL_BONUS,
+  resolveActorUidFromAuthUser,
   roundMoney,
   sortSupportThreads,
   toBn,
@@ -59,6 +64,7 @@ import {
   type AccountPlatform,
   type AccountSellSettingsConfig,
   type AccountSubmissionStatus,
+  type AuthType,
   type PaymentMethod,
   type ReferralDisplayStatus,
   type ReferralSettingsConfig,
@@ -78,11 +84,17 @@ import {
 export interface UserAccount {
   uid: string;
   name: string;
+  authType?: AuthType;
+  telegramId?: string | null;
+  username?: string | null;
   refCode: string;
+  referralCode?: string;
   referredBy: string | null;
   balance: number;
   totalEarned: number;
+  todayEarning?: number;
   referrals: number;
+  referralCount?: number;
   refEarned: number;
   streakCount: number;
   streakLast: string | null;
@@ -100,6 +112,7 @@ export interface UserAccount {
   lastBigSpinAt?: Timestamp | null;
   isOnline?: boolean;
   lastActiveAt?: Timestamp | null;
+  lastActive?: Timestamp | null;
   lastRedeemCode?: string | null;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
@@ -251,6 +264,12 @@ export interface SupportMessageRecord {
   text: string;
   createdAtMs: number;
   dateLabel: string;
+}
+
+function isCurrentAuthActor(uid: string): boolean {
+  const current = auth.currentUser;
+  if (!current) return false;
+  return current.uid === uid || resolveActorUidFromAuthUser(current) === uid;
 }
 
 let docSeq = 0;
@@ -544,20 +563,42 @@ async function allocateUniqueTkdRefCode(
 
 export async function ensureUserAccount(
   user: User,
-  options?: { displayName?: string; referredBy?: string }
+  options?: {
+    displayName?: string;
+    referredBy?: string;
+    actorUid?: string;
+    authType?: AuthType;
+    telegramId?: string | null;
+    username?: string | null;
+  }
 ): Promise<{ account: UserAccount; vault: UserPrivateVault | null; isNewUser: boolean; bonusAwarded: number }> {
-  return enqueueWalletOp(user.uid, async () => {
-    const userRef = doc(db, 'users', user.uid);
-    const vaultRef = doc(db, 'users', user.uid, 'private', 'vault');
+  const actorUid = options?.actorUid || resolveActorUidFromAuthUser(user) || user.uid;
+  const isTelegramActor =
+    options?.authType === 'telegram' ||
+    isInternalTelegramAuthEmail(user.email) ||
+    /^tg_[0-9]+$/.test(actorUid);
+  const resolvedAuthType: AuthType = isTelegramActor ? 'telegram' : 'email';
+  const resolvedTelegramId = isTelegramActor
+    ? cleanTelegramId(options?.telegramId) || actorUid.replace(/^tg_/, '')
+    : null;
+  const resolvedUsername = isTelegramActor ? cleanTelegramUsername(options?.username) : null;
+  const realAuthEmail = isTelegramActor ? null : user.email || null;
+  const telegramMaskedLabel = isTelegramActor
+    ? formatTelegramMaskedLabel(resolvedTelegramId, resolvedUsername)
+    : null;
+
+  return enqueueWalletOp(actorUid, async () => {
+    const userRef = doc(db, 'users', actorUid);
+    const vaultRef = doc(db, 'users', actorUid, 'private', 'vault');
     let snap;
     try {
       snap = await getUserDocPreferServer(userRef);
     } catch (err) {
-      handleFirestoreError(err, OperationType.GET, `users/${user.uid}`);
+      handleFirestoreError(err, OperationType.GET, `users/${actorUid}`);
     }
 
     const today = todayKey();
-    const resolvedEmail = user.email || `${user.uid}@takadear.app`;
+    const resolvedEmail = realAuthEmail || `${actorUid}@takadear.app`;
     const fallbackName = options?.displayName || user.displayName || undefined;
 
     if (snap.exists()) {
@@ -566,7 +607,7 @@ export async function ensureUserAccount(
       try {
         const repaired = await repairLegacyUserDocIfNeeded(
           userRef,
-          user.uid,
+          actorUid,
           resolvedEmail,
           today,
           fallbackName
@@ -575,26 +616,31 @@ export async function ensureUserAccount(
           currentAccount = repaired;
         }
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
+        handleFirestoreError(err, OperationType.UPDATE, `users/${actorUid}`);
       }
 
       if (!isTkdRefCode(currentAccount.refCode) && !currentAccount.suspended) {
         try {
-          const allocated = await allocateUniqueTkdRefCode(user.uid, resolvedEmail);
+          const allocated = await allocateUniqueTkdRefCode(actorUid, resolvedEmail);
           const upgradeBatch = writeBatch(db);
           upgradeBatch.update(userRef, {
             refCode: allocated.refCode,
+            referralCode: allocated.refCode,
             updatedAt: serverTimestamp(),
           });
           if (allocated.shouldCreateRefCodeDoc) {
             upgradeBatch.set(doc(db, 'referralCodes', allocated.refCode), {
               refCode: allocated.refCode,
-              ownerId: user.uid,
+              ownerId: actorUid,
               createdAt: serverTimestamp(),
             });
           }
           await upgradeBatch.commit();
-          currentAccount = { ...currentAccount, refCode: allocated.refCode };
+          currentAccount = {
+            ...currentAccount,
+            refCode: allocated.refCode,
+            referralCode: allocated.refCode,
+          };
         } catch {
           // Keep existing account usable if TKD upgrade encounters transient connectivity issues
         }
@@ -606,7 +652,7 @@ export async function ensureUserAccount(
           if (!codeSnap.exists()) {
             await setDoc(codeRef, {
               refCode: currentAccount.refCode,
-              ownerId: user.uid,
+              ownerId: actorUid,
               createdAt: serverTimestamp(),
             });
           }
@@ -630,13 +676,47 @@ export async function ensureUserAccount(
               dailySpins: 0,
               dailyAds: 0,
               dailyTodayEarn: 0,
+              todayEarning: 0,
               dailyTasks: {},
               updatedAt: serverTimestamp(),
             });
-            currentAccount = normalizeDailyCounters(latest, today);
+            currentAccount = {
+              ...normalizeDailyCounters(latest, today),
+              todayEarning: 0,
+            };
           });
         } catch (err) {
-          handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
+          handleFirestoreError(err, OperationType.UPDATE, `users/${actorUid}`);
+        }
+      }
+
+      if (
+        !currentAccount.suspended &&
+        isTelegramActor &&
+        (currentAccount.authType !== 'telegram' ||
+          currentAccount.telegramId !== resolvedTelegramId ||
+          (resolvedUsername && currentAccount.username !== resolvedUsername) ||
+          (fallbackName && currentAccount.name !== fallbackName.slice(0, 80)))
+      ) {
+        try {
+          const nextName = fallbackName ? fallbackName.slice(0, 80) : currentAccount.name;
+          const nextUsername = resolvedUsername ?? currentAccount.username ?? null;
+          await updateDoc(userRef, {
+            name: nextName,
+            authType: 'telegram',
+            telegramId: resolvedTelegramId,
+            username: nextUsername,
+            updatedAt: serverTimestamp(),
+          });
+          currentAccount = {
+            ...currentAccount,
+            name: nextName,
+            authType: 'telegram',
+            telegramId: resolvedTelegramId,
+            username: nextUsername,
+          };
+        } catch {
+          // Non-fatal metadata sync
         }
       }
 
@@ -645,23 +725,39 @@ export async function ensureUserAccount(
         const vSnap = await getDoc(vaultRef);
         if (vSnap.exists()) {
           vault = vSnap.data() as UserPrivateVault;
-          if (user.email && vault.email !== user.email) {
+          if (!isTelegramActor && realAuthEmail && vault.email !== realAuthEmail) {
             try {
               await updateDoc(vaultRef, {
-                email: user.email,
+                email: realAuthEmail,
                 updatedAt: serverTimestamp(),
               });
-              vault = { ...vault, email: user.email };
+              vault = { ...vault, email: realAuthEmail };
+            } catch {
+              // Non-fatal if offline
+            }
+          } else if (
+            isTelegramActor &&
+            (vault.email != null || (telegramMaskedLabel && vault.emailMasked !== telegramMaskedLabel))
+          ) {
+            try {
+              const nextMasked = telegramMaskedLabel || vault.emailMasked;
+              await updateDoc(vaultRef, {
+                email: null,
+                emailMasked: nextMasked,
+                updatedAt: serverTimestamp(),
+              });
+              vault = { ...vault, email: null, emailMasked: nextMasked };
             } catch {
               // Non-fatal if offline
             }
           }
-        } else if (user.email) {
-          const enc = await encryptFieldOnServer('email', user.email);
+        } else if (realAuthEmail || isTelegramActor) {
+          const seedForEnc = realAuthEmail || telegramMaskedLabel || actorUid;
+          const enc = await encryptFieldOnServer('email', seedForEnc);
           const newVault: UserPrivateVault = {
-            userId: user.uid,
-            email: user.email,
-            emailMasked: enc.masked,
+            userId: actorUid,
+            email: realAuthEmail,
+            emailMasked: telegramMaskedLabel || enc.masked,
             encryptedEmail: enc.encrypted,
             encryptionAlgorithm: 'AES-256-GCM',
             keyVersion: enc.keyVersion,
@@ -670,14 +766,14 @@ export async function ensureUserAccount(
           vault = newVault;
         }
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}/private/vault`);
+        handleFirestoreError(err, OperationType.WRITE, `users/${actorUid}/private/vault`);
       }
 
       // Backfill missing referralClaims/{uid} for existing users who signed up with referredBy
       if (currentAccount.referredBy && !currentAccount.suspended) {
         try {
           const enteredRef = currentAccount.referredBy.trim().toUpperCase();
-          const claimRef = doc(db, 'referralClaims', user.uid);
+          const claimRef = doc(db, 'referralClaims', actorUid);
           const [claimSnap, refCodeSnap, refSettingsSnap] = await Promise.all([
             getDocFromServer(claimRef),
             getDocFromServer(doc(db, 'referralCodes', enteredRef)),
@@ -685,14 +781,14 @@ export async function ensureUserAccount(
           ]);
           if (!claimSnap.exists() && refCodeSnap.exists()) {
             const refOwnerId = String((refCodeSnap.data() as { ownerId?: string })?.ownerId || '');
-            if (refOwnerId && refOwnerId !== user.uid) {
+            if (refOwnerId && refOwnerId !== actorUid) {
               const cfg =
                 refSettingsSnap && refSettingsSnap.exists()
                   ? parseReferralSettings(refSettingsSnap.data() as Record<string, unknown>)
                   : { ...DEFAULT_REFERRAL_SETTINGS };
-              const maskedMail = vault?.emailMasked || maskEmail(resolvedEmail);
+              const maskedMail = vault?.emailMasked || telegramMaskedLabel || maskEmail(resolvedEmail);
               await setDoc(claimRef, {
-                referredUid: user.uid,
+                referredUid: actorUid,
                 referrerUid: refOwnerId,
                 refCode: enteredRef,
                 referredName: currentAccount.name || deriveDisplayName(resolvedEmail, fallbackName),
@@ -720,7 +816,7 @@ export async function ensureUserAccount(
     // Create new account cleanly (moved inside queued init)
     const email = resolvedEmail;
     const cleanName = deriveDisplayName(email, fallbackName);
-    const { refCode, shouldCreateRefCodeDoc } = await allocateUniqueTkdRefCode(user.uid, email);
+    const { refCode, shouldCreateRefCodeDoc } = await allocateUniqueTkdRefCode(actorUid, email);
 
     const enteredRef = options?.referredBy?.trim().toUpperCase() || null;
 
@@ -730,7 +826,7 @@ export async function ensureUserAccount(
         const refSnap = await getDocFromServer(doc(db, 'referralCodes', enteredRef));
         if (refSnap.exists()) {
           const data = refSnap.data() as { ownerId?: string };
-          if (data.ownerId && data.ownerId !== user.uid) {
+          if (data.ownerId && data.ownerId !== actorUid) {
             validReferrerUid = data.ownerId;
           }
         }
@@ -750,19 +846,25 @@ export async function ensureUserAccount(
     }
 
     const [encEmail, netInfo] = await Promise.all([
-      encryptFieldOnServer('email', email),
+      encryptFieldOnServer('email', realAuthEmail || telegramMaskedLabel || actorUid),
       fetchClientNetworkInfo().catch(() => null),
     ]);
     const initialIp = netInfo?.ip && netInfo.ip !== 'unknown' ? netInfo.ip : null;
 
     const accountPayload = {
-      uid: user.uid,
+      uid: actorUid,
       name: cleanName,
+      authType: resolvedAuthType,
+      telegramId: resolvedTelegramId,
+      username: resolvedUsername,
       refCode,
+      referralCode: refCode,
       referredBy: validReferrerUid ? enteredRef : null,
       balance: 0,
       totalEarned: 0,
+      todayEarning: 0,
       referrals: 0,
+      referralCount: 0,
       refEarned: 0,
       streakCount: 0,
       streakLast: null,
@@ -775,14 +877,15 @@ export async function ensureUserAccount(
       role: 'user' as const,
       isOnline: true,
       lastActiveAt: serverTimestamp(),
+      lastActive: serverTimestamp(),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
 
     const vaultPayload: UserPrivateVault = existingVault || {
-      userId: user.uid,
-      email,
-      emailMasked: encEmail.masked || maskEmail(email),
+      userId: actorUid,
+      email: realAuthEmail,
+      emailMasked: telegramMaskedLabel || encEmail.masked || maskEmail(email),
       encryptedEmail: encEmail.encrypted,
       encryptionAlgorithm: 'AES-256-GCM',
       keyVersion: encEmail.keyVersion,
@@ -807,7 +910,7 @@ export async function ensureUserAccount(
         refCfg = { ...DEFAULT_REFERRAL_SETTINGS };
       }
       try {
-        const existingClaimSnap = await getDocFromServer(doc(db, 'referralClaims', user.uid));
+        const existingClaimSnap = await getDocFromServer(doc(db, 'referralClaims', actorUid));
         shouldCreateReferralClaim = !existingClaimSnap.exists();
       } catch {
         shouldCreateReferralClaim = true;
@@ -826,14 +929,14 @@ export async function ensureUserAccount(
     if (shouldCreateRefCodeDoc) {
       batch.set(doc(db, 'referralCodes', refCode), {
         refCode,
-        ownerId: user.uid,
+        ownerId: actorUid,
         createdAt: serverTimestamp(),
       });
     }
 
     if (validReferrerUid && enteredRef && refCfg && shouldCreateReferralClaim) {
-      batch.set(doc(db, 'referralClaims', user.uid), {
-        referredUid: user.uid,
+      batch.set(doc(db, 'referralClaims', actorUid), {
+        referredUid: actorUid,
         referrerUid: validReferrerUid,
         refCode: enteredRef,
         referredName: cleanName,
@@ -853,7 +956,7 @@ export async function ensureUserAccount(
     try {
       await batch.commit();
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}`);
+      handleFirestoreError(err, OperationType.WRITE, `users/${actorUid}`);
     }
 
     await notifyTelegramEvent({
@@ -1107,10 +1210,12 @@ export async function claimPendingReferrals(uid: string, _account?: UserAccount)
             status: 'claimed',
             updatedAt: serverTimestamp(),
           });
+          const nextRefCount = Number(u.referrals || 0) + 1;
           tx.update(userRef, {
             balance: nextWallet.balance,
             totalEarned: nextWallet.totalEarned,
-            referrals: Number(u.referrals || 0) + 1,
+            referrals: nextRefCount,
+            referralCount: nextRefCount,
             refEarned: addMoney(u.refEarned || 0, payout),
             updatedAt: serverTimestamp(),
           });
@@ -1298,6 +1403,7 @@ export async function performDailyCheckin(uid: string, account: UserAccount): Pr
           balance: nextWallet.balance,
           totalEarned: nextWallet.totalEarned,
           dailyTodayEarn: nextWallet.dailyTodayEarn,
+          todayEarning: nextWallet.dailyTodayEarn,
           dailyDate: today,
           ...(u.dailyDate !== today
             ? {
@@ -1905,9 +2011,9 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardData> {
       if (v.emailMasked) {
         maskedByUid.set(uid, String(v.emailMasked));
       }
-      if (typeof v.email === 'string' && v.email.trim()) {
+      if (typeof v.email === 'string' && v.email.trim() && !isInternalTelegramAuthEmail(v.email)) {
         emailByUid.set(uid, v.email.trim());
-      } else if (v.encryptedEmail) {
+      } else if (v.encryptedEmail && !isInternalTelegramAuthEmail(v.email)) {
         decryptQueue.push({ id: uid, encrypted: String(v.encryptedEmail) });
       }
       if (typeof v.phone === 'string' && v.phone.trim()) {
@@ -1970,10 +2076,24 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardData> {
         const updatedAtMs = u.updatedAt ? timestampToMs(u.updatedAt) : 0;
         const lastActiveAtMs = u.lastActiveAt ? timestampToMs(u.lastActiveAt) : 0;
         const vaultMeta = vaultMetaByUid.get(u.uid);
+        const rawDecryptedEmail = emailByUid.get(u.uid) || decryptedMap[u.uid] || null;
+        const isTgUser =
+          u.authType === 'telegram' ||
+          u.uid.startsWith('tg_') ||
+          isInternalTelegramAuthEmail(rawDecryptedEmail);
+        const cleanEmail =
+          isTgUser || isInternalTelegramAuthEmail(rawDecryptedEmail) ? null : rawDecryptedEmail;
+        const rawMasked = maskedByUid.get(u.uid) || null;
+        const cleanMasked = isTgUser
+          ? (rawMasked && !isInternalTelegramAuthEmail(rawMasked)
+              ? rawMasked
+              : formatTelegramMaskedLabel(u.telegramId || u.uid.replace(/^tg_/, ''), u.username))
+          : rawMasked;
         return {
           ...u,
-          email: emailByUid.get(u.uid) || decryptedMap[u.uid] || null,
-          emailMasked: maskedByUid.get(u.uid) || null,
+          authType: isTgUser ? ('telegram' as const) : (u.authType || 'email'),
+          email: cleanEmail,
+          emailMasked: cleanMasked,
           phone: phoneByUid.get(u.uid) || decryptedMap[`phone:${u.uid}`] || null,
           registrationIp: vaultMeta?.registrationIp || null,
           currentIp: vaultMeta?.currentIp || null,
@@ -2657,6 +2777,7 @@ export async function adminReviewAccountSubmission(
           totalEarned: nextWallet.totalEarned,
           dailyDate: today,
           dailyTodayEarn: dailyEarn,
+          todayEarning: dailyEarn,
           updatedAt: serverTimestamp(),
         });
         const platform = currentSub.platform || submission.platform;
@@ -2729,10 +2850,12 @@ export async function adminReviewAccountSubmission(
               refAccount.totalEarned,
               refBonus
             );
+            const nextRefCount = Number(refAccount.referrals || 0) + 1;
             tx.update(referrerRef, {
               balance: nextRefWallet.balance,
               totalEarned: nextRefWallet.totalEarned,
-              referrals: Number(refAccount.referrals || 0) + 1,
+              referrals: nextRefCount,
+              referralCount: nextRefCount,
               refEarned: addMoney(refAccount.refEarned || 0, refBonus),
               updatedAt: serverTimestamp(),
             });
@@ -3101,10 +3224,11 @@ export async function markSupportThreadRead(
 
 export async function syncUserPresence(uid: string, isOnline: boolean): Promise<void> {
   try {
-    if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+    if (!isCurrentAuthActor(uid)) return;
     await updateDoc(doc(db, 'users', uid), {
       isOnline,
       lastActiveAt: serverTimestamp(),
+      lastActive: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
   } catch {
@@ -3114,7 +3238,7 @@ export async function syncUserPresence(uid: string, isOnline: boolean): Promise<
 
 export async function syncUserNetworkIp(uid: string): Promise<string | null> {
   try {
-    if (!auth.currentUser || auth.currentUser.uid !== uid) return null;
+    if (!isCurrentAuthActor(uid)) return null;
     const net = await fetchClientNetworkInfo();
     const resolvedIp = net?.ip && net.ip !== 'unknown' ? net.ip.trim().slice(0, 64) : null;
     if (!resolvedIp) return null;
@@ -3300,7 +3424,10 @@ export async function redeemPromoCode(
     }
 
     const today = todayKey();
-    const resolvedEmail = auth.currentUser?.email || account.email || `${uid}@takadear.app`;
+    const resolvedEmail =
+      !isInternalTelegramAuthEmail(auth.currentUser?.email)
+        ? auth.currentUser?.email || account.email || `${uid}@takadear.app`
+        : `${uid}@takadear.app`;
     try {
       await repairLegacyUserDocIfNeeded(userRef, uid, resolvedEmail, today, account.name);
     } catch (err) {
@@ -3387,6 +3514,7 @@ export async function redeemPromoCode(
           totalEarned: creditState.totalEarned,
           dailyDate: today,
           dailyTodayEarn: creditState.dailyTodayEarn,
+          todayEarning: creditState.dailyTodayEarn,
           lastRedeemCode: code,
           updatedAt: serverTimestamp(),
         });

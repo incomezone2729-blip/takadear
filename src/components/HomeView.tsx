@@ -1,26 +1,21 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
   Check,
-  ChevronDown,
-  ChevronUp,
   Flame,
   Gift,
   Landmark,
   Mail,
   MessageCircle,
-  Ticket,
   Users,
 } from 'lucide-react';
 import { FacebookLogo } from './FacebookLogo';
-import type { RedeemClaimRecord, TransactionRecord, UserAccount } from '../services/firestoreService';
+import type { TransactionRecord, UserAccount } from '../services/firestoreService';
 import {
   DEFAULT_ACCOUNT_SELL_SETTINGS,
   fmtAmount,
   fmtBnReward,
-  formatAppErrorMessage,
   getActiveStreakDisplay,
   normalizeDailyCounters,
-  normalizeRedeemCodeInput,
   STREAK_BONUS,
   toBn,
   todayKey,
@@ -41,47 +36,19 @@ interface HomeViewProps {
   account: UserAccount;
   transactions: TransactionRecord[];
   sellSettings?: AccountSellSettingsConfig;
-  redeemClaims?: RedeemClaimRecord[];
   busy: boolean;
   onNavigate: (page: NavPage) => void;
   onCheckin: () => Promise<void>;
-  onRedeemCode?: (code: string) => Promise<{ code: string; amount: number }>;
 }
 
 export const HomeView: React.FC<HomeViewProps> = ({
   account,
   transactions,
   sellSettings = DEFAULT_ACCOUNT_SELL_SETTINGS,
-  redeemClaims = [],
   busy,
   onNavigate,
   onCheckin,
-  onRedeemCode,
 }) => {
-  const [promoCode, setPromoCode] = useState('');
-  const [redeemSubmitting, setRedeemSubmitting] = useState(false);
-  const [redeemError, setRedeemError] = useState<string | null>(null);
-  const [showRedeemHistory, setShowRedeemHistory] = useState(false);
-
-  const handlePromoSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!onRedeemCode || redeemSubmitting || busy) return;
-    const cleanCode = normalizeRedeemCodeInput(promoCode);
-    if (!cleanCode || cleanCode.length < 3) {
-      setRedeemError('সঠিক রিডিম কোড লিখুন (কমপক্ষে ৩ অক্ষর)');
-      return;
-    }
-    setRedeemError(null);
-    setRedeemSubmitting(true);
-    try {
-      await onRedeemCode(cleanCode);
-      setPromoCode('');
-    } catch (err) {
-      setRedeemError(formatAppErrorMessage(err, 'রিডিম কোডটি ব্যবহার করা যায়নি'));
-    } finally {
-      setRedeemSubmitting(false);
-    }
-  };
   const today = todayKey();
   const yesterday = yesterdayKey();
   const streakDisplay = getActiveStreakDisplay(
@@ -236,109 +203,27 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
       </section>
 
-      {/* Redeem Code + Live Support Quick Cards */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-        <section
-          aria-label="রিডিম কোড"
-          className="lg:col-span-7 rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4 sm:p-5 space-y-3 flex flex-col justify-between"
+      {/* Live Support Quick Card */}
+      <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-3.5 min-w-0">
+          <div className="w-11 h-11 rounded-2xl bg-[var(--primary)]/15 text-[var(--primary)] flex items-center justify-center shrink-0">
+            <MessageCircle className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <h2 className="text-sm sm:text-base font-bold">লাইভ সাপোর্ট ও সাহায্য</h2>
+            <p className="text-xs text-[var(--muted)]">
+              যেকোনো সমস্যা, পেমেন্ট সংক্রান্ত তথ্য বা সাহায্যের জন্য সরাসরি অ্যাডমিনকে মেসেজ করুন
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => onNavigate('support')}
+          className="min-h-[44px] px-6 py-2 rounded-xl bg-[var(--primary)] hover:opacity-95 text-white text-xs sm:text-sm font-bold whitespace-nowrap cursor-pointer shrink-0"
         >
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-xl bg-amber-500/15 text-[var(--gold)] flex items-center justify-center shrink-0">
-                <Ticket className="w-5 h-5" />
-              </div>
-              <div className="min-w-0">
-                <h2 className="text-sm sm:text-base font-bold">রিডিম কোড (Redeem Code)</h2>
-                <p className="text-xs text-[var(--muted)]">
-                  অ্যাডমিনের দেওয়া রিডিম কোড ব্যবহার করে ইনস্ট্যান্ট বোনাস নিন (প্রতি কোড ১ বার)
-                </p>
-              </div>
-            </div>
-            {redeemClaims.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setShowRedeemHistory((prev) => !prev)}
-                className="min-h-[32px] px-2.5 py-1 rounded-lg bg-[var(--surface-2)] border border-[var(--border)] text-[11px] font-semibold text-[var(--text)] flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
-              >
-                <span>ক্লেইম ({toBn(redeemClaims.length)})</span>
-                {showRedeemHistory ? (
-                  <ChevronUp className="w-3.5 h-3.5" />
-                ) : (
-                  <ChevronDown className="w-3.5 h-3.5" />
-                )}
-              </button>
-            )}
-          </div>
-
-          <form onSubmit={handlePromoSubmit} className="flex flex-col sm:flex-row gap-2.5">
-            <input
-              type="text"
-              maxLength={32}
-              value={promoCode}
-              onChange={(e) => {
-                setPromoCode(e.target.value.toUpperCase());
-                if (redeemError) setRedeemError(null);
-              }}
-              placeholder="রিডিম কোড লিখুন (যেমন: TKD-BONUS10)"
-              aria-label="রিডিম কোড লিখুন"
-              className="flex-1 min-h-[44px] px-3.5 py-2 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-sm font-mono-num uppercase tracking-wider focus:outline-none focus:border-[var(--primary)]"
-            />
-            <button
-              type="submit"
-              disabled={!onRedeemCode || redeemSubmitting || busy}
-              className="min-h-[44px] px-5 py-2 rounded-xl bg-[var(--primary)] hover:opacity-95 text-white text-xs sm:text-sm font-bold whitespace-nowrap cursor-pointer disabled:opacity-50"
-            >
-              {redeemSubmitting ? 'যাচাই হচ্ছে...' : 'রিডিম করুন'}
-            </button>
-          </form>
-
-          {redeemError && (
-            <p className="text-xs text-[var(--danger)] font-medium">{redeemError}</p>
-          )}
-
-          {showRedeemHistory && redeemClaims.length > 0 && (
-            <div className="pt-2 border-t border-[var(--border)] divide-y divide-[var(--border)] max-h-40 overflow-y-auto">
-              {redeemClaims.map((claim) => (
-                <div
-                  key={claim.id}
-                  className="py-2 flex items-center justify-between gap-2 text-xs"
-                >
-                  <div className="min-w-0">
-                    <span className="font-mono-num font-bold text-[var(--text)]">
-                      {claim.code}
-                    </span>
-                    <span className="text-[var(--muted)] ml-2">{claim.dateLabel}</span>
-                  </div>
-                  <span className="font-mono-num font-bold text-[var(--emerald)] shrink-0">
-                    +৳{fmtAmount(claim.amount)}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <section className="lg:col-span-5 rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4 sm:p-5 flex flex-col justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-[var(--primary)]/15 text-[var(--primary)] flex items-center justify-center shrink-0">
-              <MessageCircle className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <h2 className="text-sm sm:text-base font-bold">লাইভ সাপোর্ট</h2>
-              <p className="text-xs text-[var(--muted)]">
-                যেকোনো সমস্যা বা সাহায্যের জন্য সরাসরি অ্যাডমিনকে মেসেজ করুন
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('support')}
-            className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-[var(--surface-2)] hover:border-[var(--primary)] border border-[var(--border)] text-[var(--text)] text-xs sm:text-sm font-semibold whitespace-nowrap cursor-pointer"
-          >
-            মেসেজ করুন
-          </button>
-        </section>
-      </div>
+          মেসেজ করুন
+        </button>
+      </section>
 
       {/* Today's Stats + Recent Transactions */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">

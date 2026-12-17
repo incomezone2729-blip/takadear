@@ -439,6 +439,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
 
           <ReferralShareBox
             refCode={account.refCode}
+            authType={account.authType}
             referrerBonus={referralSettings.referrerBonus}
             friendBonus={referralSettings.friendBonus}
             referralDomain={referralSettings.referralDomain}

@@ -12,6 +12,7 @@ export type PaymentMethod = 'bKash' | 'Nagad' | 'Rocket';
 export type WithdrawalFeeType = 'fixed' | 'percent';
 export type WithdrawalStatus = 'প্রসেসিং' | 'সম্পন্ন' | 'বাতিল';
 export type ThemeMode = 'dark' | 'light';
+export type AuthType = 'telegram' | 'email';
 
 export interface WithdrawalSettingsConfig {
   feeType: WithdrawalFeeType;
@@ -222,6 +223,162 @@ export function isAdminEmail(email?: string | null): boolean {
 }
 
 export const PUBLIC_APP_ORIGIN = 'https://takadear.onrender.com';
+export const TELEGRAM_BOT_USERNAME = 'takadear_bot';
+export const INTERNAL_TELEGRAM_AUTH_DOMAIN = '@tg.takadear.app';
+
+export function isInternalTelegramAuthEmail(email?: string | null): boolean {
+  if (!email) return false;
+  return /^tg_[0-9]+-[a-f0-9]{12}@tg\.takadear\.app$/i.test(email.trim());
+}
+
+export function resolveActorUidFromAuthUser(
+  authUser: { uid?: string | null; email?: string | null } | null | undefined
+): string {
+  const email = (authUser?.email || '').trim().toLowerCase();
+  if (/^tg_[0-9]+-[a-f0-9]{12}@tg\.takadear\.app$/.test(email)) {
+    return email.split('-')[0];
+  }
+  return (authUser?.uid || '').trim();
+}
+
+export interface TelegramWebAppUser {
+  id: number | string;
+  first_name?: string;
+  last_name?: string;
+  username?: string;
+  language_code?: string;
+  photo_url?: string;
+}
+
+export interface TelegramWebAppContext {
+  isTelegramMiniApp: boolean;
+  telegramId: string;
+  actorUid: string;
+  firstName: string;
+  lastName: string;
+  displayName: string;
+  username: string | null;
+  startParam: string;
+  initData: string;
+  unsafeUser: TelegramWebAppUser;
+}
+
+export function cleanTelegramId(rawId: unknown): string | null {
+  if (typeof rawId === 'number') {
+    if (!Number.isInteger(rawId) || rawId <= 0) return null;
+    return String(rawId);
+  }
+  if (typeof rawId === 'string') {
+    const trimmed = rawId.trim();
+    if (/^[1-9]\d{0,18}$/.test(trimmed)) return trimmed;
+  }
+  return null;
+}
+
+export function cleanTelegramUsername(username?: string | null): string | null {
+  if (typeof username !== 'string') return null;
+  const cleaned = username.trim().replace(/^@+/, '').replace(/[^a-zA-Z0-9_]/g, '').slice(0, 64);
+  return cleaned.length >= 3 ? cleaned : null;
+}
+
+export function formatTelegramDisplayName(user: {
+  first_name?: string | null;
+  last_name?: string | null;
+  username?: string | null;
+  id?: string | number | null;
+}): string {
+  const first = (user.first_name || '').trim();
+  const last = (user.last_name || '').trim();
+  const combined = `${first} ${last}`.replace(/\s+/g, ' ').trim();
+  if (combined.length >= 1) {
+    return combined.slice(0, 80);
+  }
+  const uname = cleanTelegramUsername(user.username);
+  if (uname) {
+    return `@${uname}`.slice(0, 80);
+  }
+  const tid = cleanTelegramId(user.id);
+  return tid ? `Telegram User ${tid.slice(-4)}` : 'Telegram User';
+}
+
+export function formatTelegramMaskedLabel(
+  telegramId?: string | null,
+  username?: string | null
+): string {
+  const uname = cleanTelegramUsername(username);
+  if (uname) return `@${uname}`;
+  const tid = cleanTelegramId(telegramId);
+  if (tid) return `TG ***${tid.slice(-4)}`;
+  return 'Telegram User';
+}
+
+export function sanitizeReferralCodeInput(raw?: string | null): string {
+  return (raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 24);
+}
+
+export function detectTelegramWebAppContext(
+  win?: {
+    Telegram?: {
+      WebApp?: {
+        initData?: string;
+        initDataUnsafe?: {
+          user?: TelegramWebAppUser;
+          start_param?: string;
+        };
+      };
+    };
+    location?: {
+      search?: string;
+    };
+  } | null
+): TelegramWebAppContext | null {
+  const webApp = win?.Telegram?.WebApp;
+  const unsafeUser = webApp?.initDataUnsafe?.user;
+  if (!unsafeUser) return null;
+
+  const telegramId = cleanTelegramId(unsafeUser.id);
+  if (!telegramId) return null;
+
+  const params = new URLSearchParams(win?.location?.search || '');
+  const rawStart =
+    webApp?.initDataUnsafe?.start_param ||
+    params.get('start') ||
+    params.get('tgWebAppStartParam') ||
+    params.get('ref') ||
+    '';
+
+  const firstName = typeof unsafeUser.first_name === 'string' ? unsafeUser.first_name.trim().slice(0, 40) : '';
+  const lastName = typeof unsafeUser.last_name === 'string' ? unsafeUser.last_name.trim().slice(0, 40) : '';
+  const username = cleanTelegramUsername(unsafeUser.username);
+  const displayName = formatTelegramDisplayName({
+    first_name: firstName,
+    last_name: lastName,
+    username,
+    id: telegramId,
+  });
+
+  return {
+    isTelegramMiniApp: true,
+    telegramId,
+    actorUid: `tg_${telegramId}`,
+    firstName,
+    lastName,
+    displayName,
+    username,
+    startParam: sanitizeReferralCodeInput(rawStart),
+    initData: typeof webApp?.initData === 'string' ? webApp.initData : '',
+    unsafeUser: {
+      id: telegramId,
+      first_name: firstName,
+      last_name: lastName,
+      ...(username ? { username } : {}),
+    },
+  };
+}
 
 export function isTkdRefCode(refCode?: string | null): boolean {
   return /^TKD\d{4}$/.test((refCode || '').trim().toUpperCase());
@@ -262,6 +419,15 @@ export function normalizeReferralDomain(domain?: string | null): string {
   }
 }
 
+export function buildTelegramBotReferralLink(
+  refCode: string,
+  botUsername: string = TELEGRAM_BOT_USERNAME
+): string {
+  const cleanCode = sanitizeReferralCodeInput(refCode);
+  const cleanBot = (botUsername || TELEGRAM_BOT_USERNAME).trim().replace(/^@+/, '') || TELEGRAM_BOT_USERNAME;
+  return `https://t.me/${encodeURIComponent(cleanBot)}?start=${encodeURIComponent(cleanCode)}`;
+}
+
 export function buildReferralLink(
   refCode: string,
   referralDomain?: string | null,
@@ -270,8 +436,25 @@ export function buildReferralLink(
   const normalizedCustom = normalizeReferralDomain(referralDomain);
   const normalizedFallback = normalizeReferralDomain(fallbackOrigin) || PUBLIC_APP_ORIGIN;
   const cleanOrigin = normalizedCustom || normalizedFallback;
-  const cleanCode = refCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 24);
+  const cleanCode = sanitizeReferralCodeInput(refCode);
   return `${cleanOrigin}/register?ref=${encodeURIComponent(cleanCode)}`;
+}
+
+export function buildReferralLinkForUser(params: {
+  refCode: string;
+  authType?: AuthType | null;
+  referralDomain?: string | null;
+  fallbackOrigin?: string;
+  botUsername?: string;
+}): string {
+  if (params.authType === 'telegram') {
+    return buildTelegramBotReferralLink(params.refCode, params.botUsername);
+  }
+  return buildReferralLink(
+    params.refCode,
+    params.referralDomain,
+    params.fallbackOrigin ?? PUBLIC_APP_ORIGIN
+  );
 }
 
 export function parseReferralEntryFromUrl(
@@ -279,8 +462,12 @@ export function parseReferralEntryFromUrl(
   search: string
 ): { initialRefCode: string; defaultToSignup: boolean } {
   const params = new URLSearchParams(search || '');
-  const rawRef = (params.get('ref') || '').trim().toUpperCase();
-  const initialRefCode = rawRef.replace(/[^A-Z0-9_-]/g, '').slice(0, 24);
+  const rawRef =
+    params.get('ref') ||
+    params.get('start') ||
+    params.get('tgWebAppStartParam') ||
+    '';
+  const initialRefCode = sanitizeReferralCodeInput(rawRef);
   const cleanPath = (pathname || '/').replace(/\/+$/, '').toLowerCase();
   const defaultToSignup =
     Boolean(initialRefCode) || cleanPath === '/register' || cleanPath === '/signup';
@@ -318,9 +505,15 @@ export function buildReferralShareMessage(
   refCode: string,
   referrerBonus: number,
   friendBonus: number,
-  referralDomain?: string | null
+  referralDomain?: string | null,
+  authType?: AuthType | null
 ): string {
-  const link = buildReferralLink(refCode, referralDomain, PUBLIC_APP_ORIGIN);
+  const link = buildReferralLinkForUser({
+    refCode,
+    authType,
+    referralDomain,
+    fallbackOrigin: PUBLIC_APP_ORIGIN,
+  });
   return (
     `টাকাডিয়ারে (TakaDear) যোগ দিন এবং আয় শুরু করুন! ` +
     `আমার রেফার লিংক থেকে রেজিস্ট্রেশন করলে আপনি ৳${fmtBnReward(friendBonus)} স্বাগত বোনাস পাবেন (আমিও পাব ৳${fmtBnReward(referrerBonus)})।\n` +
@@ -825,6 +1018,13 @@ export const USER_ACCOUNT_REQUIRED_KEYS = [
 
 export const USER_ACCOUNT_ALLOWED_KEYS = [
   ...USER_ACCOUNT_REQUIRED_KEYS,
+  'authType',
+  'telegramId',
+  'username',
+  'todayEarning',
+  'referralCode',
+  'referralCount',
+  'lastActive',
   'referredBy',
   'streakLast',
   'suspended',
@@ -985,6 +1185,50 @@ export function analyzeLegacyUserAccount(
     (typeof raw.lastRedeemCode !== 'string' || !/^[A-Z0-9_\-]{3,32}$/.test(raw.lastRedeemCode))
   ) {
     patch.lastRedeemCode = null;
+  }
+  if ('authType' in raw && raw.authType !== 'telegram' && raw.authType !== 'email') {
+    patch.authType = isInternalTelegramAuthEmail(email) || uid.startsWith('tg_') ? 'telegram' : 'email';
+  }
+  if (
+    'telegramId' in raw &&
+    raw.telegramId !== null &&
+    (typeof raw.telegramId !== 'string' || !/^[1-9]\d{0,18}$/.test(raw.telegramId))
+  ) {
+    patch.telegramId = null;
+  }
+  if (
+    'username' in raw &&
+    raw.username !== null &&
+    (typeof raw.username !== 'string' || raw.username.length > 64)
+  ) {
+    patch.username = null;
+  }
+  if (
+    'todayEarning' in raw &&
+    (typeof raw.todayEarning !== 'number' ||
+      !Number.isFinite(raw.todayEarning) ||
+      raw.todayEarning < 0 ||
+      raw.todayEarning > 100000)
+  ) {
+    patch.todayEarning = typeof raw.dailyTodayEarn === 'number' && Number.isFinite(raw.dailyTodayEarn) && raw.dailyTodayEarn >= 0 ? raw.dailyTodayEarn : 0;
+  }
+  if (
+    'referralCode' in raw &&
+    (typeof raw.referralCode !== 'string' ||
+      raw.referralCode.length < 4 ||
+      raw.referralCode.length > 24 ||
+      !/^[A-Z0-9_\-]+$/.test(raw.referralCode))
+  ) {
+    patch.referralCode = typeof raw.refCode === 'string' ? raw.refCode : generateRefCode(email, uid);
+  }
+  if (
+    'referralCount' in raw &&
+    (!Number.isInteger(raw.referralCount) || Number(raw.referralCount) < 0 || Number(raw.referralCount) > 100000)
+  ) {
+    patch.referralCount = Number.isInteger(raw.referrals) && Number(raw.referrals) >= 0 ? Number(raw.referrals) : 0;
+  }
+  if ('lastActive' in raw && raw.lastActive !== null && !isTimestampLike(raw.lastActive)) {
+    patch.lastActive = null;
   }
 
   const needsCreatedAt = !isTimestampLike(raw.createdAt);

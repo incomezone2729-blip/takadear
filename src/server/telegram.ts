@@ -362,3 +362,147 @@ export async function sendTelegramNotification(
     return { ok: false, error: msg };
   }
 }
+
+import crypto from 'node:crypto';
+import {
+  cleanTelegramId,
+  cleanTelegramUsername,
+  sanitizeReferralCodeInput,
+  type TelegramWebAppUser,
+} from '../utils/takadearLogic.ts';
+
+export interface VerifiedTelegramMiniAppPayload {
+  telegramId: string;
+  firstName: string;
+  lastName: string;
+  username: string | null;
+  startParam: string;
+  authDate: number;
+}
+
+export function parseTelegramUnsafeMiniAppInput(input: {
+  initData?: unknown;
+  unsafeUser?: unknown;
+  startParam?: unknown;
+}): VerifiedTelegramMiniAppPayload | null {
+  const rawInitData = typeof input.initData === 'string' ? input.initData.trim() : '';
+  let userObj: TelegramWebAppUser | null = null;
+  let parsedStart = typeof input.startParam === 'string' ? input.startParam : '';
+  let parsedAuthDate = Math.floor(Date.now() / 1000);
+
+  if (rawInitData) {
+    const params = new URLSearchParams(rawInitData);
+    const userJson = params.get('user');
+    if (userJson) {
+      try {
+        userObj = JSON.parse(userJson) as TelegramWebAppUser;
+      } catch {
+        userObj = null;
+      }
+    }
+    if (!parsedStart) {
+      parsedStart = params.get('start_param') || '';
+    }
+    const authDateNum = Number(params.get('auth_date'));
+    if (Number.isInteger(authDateNum) && authDateNum > 0) {
+      parsedAuthDate = authDateNum;
+    }
+  }
+
+  if (!userObj && input.unsafeUser && typeof input.unsafeUser === 'object') {
+    userObj = input.unsafeUser as TelegramWebAppUser;
+  }
+
+  if (!userObj) return null;
+  const telegramId = cleanTelegramId(userObj.id);
+  if (!telegramId) return null;
+
+  return {
+    telegramId,
+    firstName: typeof userObj.first_name === 'string' ? userObj.first_name.trim().slice(0, 40) : '',
+    lastName: typeof userObj.last_name === 'string' ? userObj.last_name.trim().slice(0, 40) : '',
+    username: cleanTelegramUsername(userObj.username),
+    startParam: sanitizeReferralCodeInput(parsedStart),
+    authDate: parsedAuthDate,
+  };
+}
+
+export function verifyTelegramWebAppInitData(
+  initData: string,
+  botToken: string,
+  nowSec: number = Math.floor(Date.now() / 1000),
+  maxAgeSec = 86400
+): { ok: true; data: VerifiedTelegramMiniAppPayload } | { ok: false; error: string } {
+  const rawInit = typeof initData === 'string' ? initData.trim() : '';
+  const cleanToken = typeof botToken === 'string' ? botToken.trim() : '';
+  if (!rawInit || !cleanToken) {
+    return { ok: false, error: 'Telegram initData ও bot token প্রয়োজন' };
+  }
+
+  const params = new URLSearchParams(rawInit);
+  const hashHex = (params.get('hash') || '').trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(hashHex)) {
+    return { ok: false, error: 'Telegram initData hash সঠিক নয়' };
+  }
+
+  const pairs: Array<[string, string]> = [];
+  params.forEach((value, key) => {
+    if (key !== 'hash') {
+      pairs.push([key, value]);
+    }
+  });
+  pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  const dataCheckString = pairs.map(([k, v]) => `${k}=${v}`).join('\n');
+
+  const secretKey = crypto.createHmac('sha256', 'WebAppData').update(cleanToken).digest();
+  const expectedHashHex = crypto
+    .createHmac('sha256', secretKey)
+    .update(dataCheckString)
+    .digest('hex');
+
+  const a = Buffer.from(expectedHashHex, 'hex');
+  const b = Buffer.from(hashHex, 'hex');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return { ok: false, error: 'Telegram initData স্বাক্ষর যাচাই ব্যর্থ হয়েছে' };
+  }
+
+  const authDate = Number(params.get('auth_date') || 0);
+  if (!Number.isInteger(authDate) || authDate <= 0) {
+    return { ok: false, error: 'Telegram auth_date পাওয়া যায়নি' };
+  }
+  if (nowSec - authDate > maxAgeSec || authDate - nowSec > 300) {
+    return { ok: false, error: 'Telegram সেশনের মেয়াদ শেষ হয়েছে, অনুগ্রহ করে মিনি অ্যাপ পুনরায় খুলুন' };
+  }
+
+  const rawUserJson = params.get('user');
+  if (!rawUserJson) {
+    return { ok: false, error: 'Telegram user তথ্য পাওয়া যায়নি' };
+  }
+
+  let parsedUser: TelegramWebAppUser;
+  try {
+    parsedUser = JSON.parse(rawUserJson) as TelegramWebAppUser;
+  } catch {
+    return { ok: false, error: 'Telegram user JSON পার্স করা যায়নি' };
+  }
+
+  const telegramId = cleanTelegramId(parsedUser.id);
+  if (!telegramId) {
+    return { ok: false, error: 'অবৈধ Telegram user ID' };
+  }
+
+  return {
+    ok: true,
+    data: {
+      telegramId,
+      firstName:
+        typeof parsedUser.first_name === 'string' ? parsedUser.first_name.trim().slice(0, 40) : '',
+      lastName:
+        typeof parsedUser.last_name === 'string' ? parsedUser.last_name.trim().slice(0, 40) : '',
+      username: cleanTelegramUsername(parsedUser.username),
+      startParam: sanitizeReferralCodeInput(params.get('start_param') || ''),
+      authDate,
+    },
+  };
+}
+

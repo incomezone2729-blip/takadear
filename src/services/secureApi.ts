@@ -13,10 +13,25 @@ export interface ApiHealthResponse {
 export interface SessionVerifyResponse {
   verified: boolean;
   uid: string;
+  actorUid?: string;
+  authType?: 'telegram' | 'email';
   emailMasked: string | null;
   emailVerified: boolean;
   isAdmin: boolean;
   expiresAt: number;
+}
+
+export interface TelegramMiniAppAuthResponse {
+  ok: boolean;
+  actorUid: string;
+  telegramId: string;
+  authEmail: string;
+  authPassword: string;
+  firstName: string;
+  lastName: string;
+  username: string | null;
+  startParam: string;
+  verifiedByBotToken: boolean;
 }
 
 export interface EncryptResponse {
@@ -108,6 +123,42 @@ export async function verifyServerSession(): Promise<SessionVerifyResponse> {
       body: JSON.stringify({}),
     },
     'সেশন ভেরিফিকেশন ব্যর্থ হয়েছে'
+  );
+}
+
+export async function authenticateTelegramMiniApp(params: {
+  initData: string;
+  unsafeUser: {
+    id: number | string;
+    first_name?: string;
+    last_name?: string;
+    username?: string;
+  };
+  startParam?: string;
+}): Promise<TelegramMiniAppAuthResponse> {
+  const targetUrl = resolveApiUrl('/api/auth/telegram');
+  let res = await fetch(targetUrl, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(params),
+  });
+  if (TRANSIENT_GATEWAY_STATUSES.has(res.status)) {
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    res = await fetch(targetUrl, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(params),
+    });
+  }
+  return safeParseJsonResponse<TelegramMiniAppAuthResponse>(
+    res,
+    'টেলিগ্রাম মিনি অ্যাপ লগইন ব্যর্থ হয়েছে'
   );
 }
 

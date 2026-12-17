@@ -1,13 +1,15 @@
 import React from 'react';
 import { Copy, Link2, Share2 } from 'lucide-react';
 import {
-  buildReferralLink,
+  buildReferralLinkForUser,
   buildReferralShareMessage,
   PUBLIC_APP_ORIGIN,
+  type AuthType,
 } from '../utils/takadearLogic';
 
 interface ReferralShareBoxProps {
   refCode: string;
+  authType?: AuthType | null;
   referrerBonus: number;
   friendBonus: number;
   referralDomain?: string;
@@ -42,12 +44,18 @@ async function copyTextSafe(value: string): Promise<boolean> {
 
 export const ReferralShareBox: React.FC<ReferralShareBoxProps> = ({
   refCode,
+  authType,
   referrerBonus,
   friendBonus,
   referralDomain,
   onToast,
 }) => {
-  const referralLink = buildReferralLink(refCode, referralDomain, PUBLIC_APP_ORIGIN);
+  const referralLink = buildReferralLinkForUser({
+    refCode,
+    authType,
+    referralDomain,
+    fallbackOrigin: PUBLIC_APP_ORIGIN,
+  });
 
   const handleCopyCode = async () => {
     const ok = await copyTextSafe(refCode);
@@ -64,7 +72,8 @@ export const ReferralShareBox: React.FC<ReferralShareBoxProps> = ({
       refCode,
       referrerBonus,
       friendBonus,
-      referralDomain
+      referralDomain,
+      authType
     );
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {

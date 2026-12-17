@@ -83,7 +83,7 @@ test('Dirty Dozen security invariants and tightened reward bounds are guarded in
   assert.match(rulesContent, /function isDailyCounterRolloverAction\(\)/);
   assert.match(rulesContent, /function isDailyCheckinAction\(\)/);
   assert.match(rulesContent, /'lastSpinAt',\s*'lastBigSpinAt'/);
-  assert.match(rulesContent, /getAfter\(\/databases\/\$\(database\)\/documents\/referralClaims\/\$\(request\.auth\.uid\)\)/);
+  assert.match(rulesContent, /getAfter\(\/databases\/\$\(database\)\/documents\/referralClaims\/\$\(currentActorId\(\)\)\)/);
   assert.match(rulesContent, /\(existing\(\)\.balance - incoming\(\)\.balance\) <= 150000\.001/);
   assert.match(rulesContent, /\(existing\(\)\.balance - incoming\(\)\.balance\) >= 99\.999/);
   assert.match(rulesContent, /existing\(\)\.balance\s*\+\s*1\.001/);
@@ -102,12 +102,12 @@ test('Dirty Dozen security invariants and tightened reward bounds are guarded in
   assert.match(rulesContent, /'referredName'/);
   assert.match(rulesContent, /'referredEmailMasked'/);
   assert.match(rulesContent, /'approvedTasksCount'/);
-  assert.match(rulesContent, /claimId\s*==\s*request\.auth\.uid/);
+  assert.match(rulesContent, /claimId\s*==\s*currentActorId\(\)/);
   assert.match(rulesContent, /incoming\(\)\.approvedTasksCount\s*==\s*0/);
   assert.match(rulesContent, /incoming\(\)\.qualified\s*==\s*false/);
   assert.match(rulesContent, /data\.minTasks\s*>=\s*1\s*&&\s*data\.minTasks\s*<=\s*50/);
   assert.match(rulesContent, /existing\(\)\.referrals\s*>=\s*5/);
-  assert.match(rulesContent, /users\/\$\(request\.auth\.uid\)\)\.data\.referrals\s*>=\s*5/);
+  assert.match(rulesContent, /users\/\$\(currentActorId\(\)\)\)\.data\.referrals\s*>=\s*5/);
   // 13. Admin-readable unmasked fields on strictly isolated docs (owner || admin)
   assert.match(rulesContent, /isValidPrivateVault\(data\)[\s\S]*'email', 'phone'/);
   assert.match(rulesContent, /isValidPrivateVault\(data\)[\s\S]*'registrationIp', 'currentIp', 'loginIps'/);
@@ -118,7 +118,13 @@ test('Dirty Dozen security invariants and tightened reward bounds are guarded in
   assert.match(rulesContent, /function isValidRedeemClaim\(data\)/);
   assert.match(rulesContent, /function isRedeemCodeAction\(\)/);
   assert.match(rulesContent, /function isPresenceHeartbeatAction\(\)/);
-  assert.match(rulesContent, /claimId\s*==\s*incoming\(\)\.code\s*\+\s*'_'\s*\+\s*request\.auth\.uid/);
+  assert.match(rulesContent, /claimId\s*==\s*incoming\(\)\.code\s*\+\s*'_'\s*\+\s*currentActorId\(\)/);
   assert.match(rulesContent, /allow list:\s*if isAdmin\(\);/);
+  // 15. Hybrid Telegram Mini App actor mapping and non-cyclic redeemClaims DAG
+  assert.match(rulesContent, /function isTelegramAuth\(\)/);
+  assert.match(rulesContent, /function currentActorId\(\)/);
+  assert.match(rulesContent, /'authType',\s*'telegramId',\s*'username',\s*'todayEarning',\s*'referralCode',\s*'referralCount',\s*'lastActive'/);
+  assert.doesNotMatch(rulesContent, /match \/redeemCodes\/\{codeId\}[\s\S]*existsAfter\([^)]*redeemClaims/);
 });
+
 

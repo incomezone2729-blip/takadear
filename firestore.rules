@@ -23,8 +23,18 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isTelegramAuth() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email.matches('^tg_[0-9]+-[a-f0-9]{12}@tg\\.takadear\\.app$');
+    }
+
+    function currentActorId() {
+      return isTelegramAuth() ? request.auth.token.email.split('-')[0] : request.auth.uid;
+    }
+
     function isOwner(userId) {
-      return isSignedIn() && request.auth.uid == userId;
+      return isSignedIn() && currentActorId() == userId;
     }
 
     function isValidId(id) {
@@ -49,6 +59,7 @@ service cloud.firestore {
           'dailySpins', 'dailyAds', 'dailyTodayEarn', 'dailyTasks',
           'theme', 'role', 'suspended', 'suspensionReason', 'suspendedAt',
           'lastSpinAt', 'lastBigSpinAt', 'isOnline', 'lastActiveAt', 'lastRedeemCode',
+          'authType', 'telegramId', 'username', 'todayEarning', 'referralCode', 'referralCount', 'lastActive',
           'createdAt', 'updatedAt'
         ])
         && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
@@ -76,6 +87,13 @@ service cloud.firestore {
         && (!('isOnline' in data) || data.isOnline is bool)
         && (!('lastActiveAt' in data) || data.lastActiveAt == null || data.lastActiveAt is timestamp)
         && (!('lastRedeemCode' in data) || data.lastRedeemCode == null || (data.lastRedeemCode is string && data.lastRedeemCode.size() >= 3 && data.lastRedeemCode.size() <= 32 && data.lastRedeemCode.matches('^[A-Z0-9_\\-]+$')))
+        && (!('authType' in data) || data.authType in ['telegram', 'email'])
+        && (!('telegramId' in data) || data.telegramId == null || (data.telegramId is string && data.telegramId.size() >= 1 && data.telegramId.size() <= 24 && data.telegramId.matches('^[0-9]+$')))
+        && (!('username' in data) || data.username == null || (data.username is string && data.username.size() <= 64))
+        && (!('todayEarning' in data) || (data.todayEarning is number && data.todayEarning >= 0 && data.todayEarning <= 100000))
+        && (!('referralCode' in data) || (data.referralCode is string && data.referralCode.size() >= 4 && data.referralCode.size() <= 24 && data.referralCode.matches('^[A-Z0-9_\\-]+$')))
+        && (!('referralCount' in data) || (data.referralCount is int && data.referralCount >= 0 && data.referralCount <= 100000))
+        && (!('lastActive' in data) || data.lastActive == null || data.lastActive is timestamp)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -365,6 +383,7 @@ service cloud.firestore {
         && incoming().dailySpins == 0
         && incoming().dailyAds == 0
         && incoming().dailyTodayEarn == 0
+        && (!('todayEarning' in incoming()) || incoming().todayEarning == 0)
         && incoming().dailyTasks.size() == 0;
     }
 
@@ -375,6 +394,7 @@ service cloud.firestore {
         && streakAdvancedToday()
         && sameLastSpinAt()
         && sameLastBigSpinAt()
+        && (!('todayEarning' in incoming()) || sameMoneyDelta(incoming().todayEarning, 0, incoming().dailyTodayEarn, 0))
         && (
           incoming().dailyDate == existing().dailyDate
             ? (
@@ -395,7 +415,11 @@ service cloud.firestore {
     // ===== Action Helpers for UserAccount =====
     function isProfileOrThemeAction() {
       return isNotSuspendedExisting()
-        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'theme', 'updatedAt'])
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'theme', 'authType', 'telegramId', 'username', 'updatedAt'
+        ])
+        && (!('authType' in existing()) || existing().authType == null || incoming().authType == existing().authType)
+        && (!('telegramId' in existing()) || existing().telegramId == null || incoming().telegramId == existing().telegramId)
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
@@ -404,7 +428,7 @@ service cloud.firestore {
     function isEarningAction() {
       return isNotSuspendedExisting()
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'balance', 'totalEarned', 'streakCount', 'streakLast',
+          'balance', 'totalEarned', 'todayEarning', 'streakCount', 'streakLast',
           'dailyDate', 'dailySpins', 'dailyAds', 'dailyTodayEarn', 'dailyTasks',
           'lastSpinAt', 'lastBigSpinAt', 'updatedAt'
         ])
@@ -420,8 +444,9 @@ service cloud.firestore {
     function isReferralClaimAction() {
       return isNotSuspendedExisting()
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'balance', 'totalEarned', 'referrals', 'refEarned', 'updatedAt'
+          'balance', 'totalEarned', 'referrals', 'referralCount', 'refEarned', 'updatedAt'
         ])
+        && (!('referralCount' in incoming()) || incoming().referralCount == incoming().referrals)
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
@@ -443,14 +468,14 @@ service cloud.firestore {
         && incoming().balance > existing().balance
         && incoming().balance <= existing().balance + 500.001
         && sameMoneyDelta(incoming().balance, existing().balance, incoming().totalEarned, existing().totalEarned)
-        && existsAfter(/databases/$(database)/documents/referralClaims/$(request.auth.uid))
-        && getAfter(/databases/$(database)/documents/referralClaims/$(request.auth.uid)).data.referredUid == request.auth.uid
-        && getAfter(/databases/$(database)/documents/referralClaims/$(request.auth.uid)).data.qualified == true
-        && getAfter(/databases/$(database)/documents/referralClaims/$(request.auth.uid)).data.friendClaimed == true
+        && existsAfter(/databases/$(database)/documents/referralClaims/$(currentActorId()))
+        && getAfter(/databases/$(database)/documents/referralClaims/$(currentActorId())).data.referredUid == currentActorId()
+        && getAfter(/databases/$(database)/documents/referralClaims/$(currentActorId())).data.qualified == true
+        && getAfter(/databases/$(database)/documents/referralClaims/$(currentActorId())).data.friendClaimed == true
         && sameMoneyDelta(
           incoming().balance,
           existing().balance,
-          getAfter(/databases/$(database)/documents/referralClaims/$(request.auth.uid)).data.friendAmount,
+          getAfter(/databases/$(database)/documents/referralClaims/$(currentActorId())).data.friendAmount,
           0
         );
     }
@@ -496,8 +521,8 @@ service cloud.firestore {
       return (!isValidUserAccount(existing()) || (!isAdmin() && existing().role != 'user'))
         && (!('suspended' in existing()) || existing().suspended == false || existing().suspended == null)
         && (!('suspended' in incoming()) || incoming().suspended == false)
-        && incoming().uid == request.auth.uid
-        && (!('uid' in existing()) || existing().uid == null || existing().uid == '' || existing().uid == request.auth.uid)
+        && incoming().uid == currentActorId()
+        && (!('uid' in existing()) || existing().uid == null || existing().uid == '' || existing().uid == currentActorId())
         && (incoming().role == 'user' || (isAdmin() && incoming().role == 'admin'))
         && incoming().balance == (('balance' in existing() && existing().balance is number && existing().balance >= 0 && existing().balance <= 10000000) ? existing().balance : 0)
         && incoming().totalEarned == (('totalEarned' in existing() && existing().totalEarned is number && existing().totalEarned >= 0 && existing().totalEarned <= 10000000) ? existing().totalEarned : 0)
@@ -514,6 +539,7 @@ service cloud.firestore {
           'dailySpins', 'dailyAds', 'dailyTodayEarn', 'dailyTasks', 'theme', 'role',
           'suspended', 'suspensionReason', 'suspendedAt', 'lastSpinAt', 'lastBigSpinAt',
           'isOnline', 'lastActiveAt', 'lastRedeemCode',
+          'authType', 'telegramId', 'username', 'todayEarning', 'referralCode', 'referralCount', 'lastActive',
           'createdAt', 'updatedAt'
         ])
         && incoming().diff(existing()).changedKeys().hasOnly([
@@ -522,36 +548,40 @@ service cloud.firestore {
           'dailySpins', 'dailyAds', 'dailyTodayEarn', 'dailyTasks', 'theme', 'role',
           'suspended', 'suspensionReason', 'suspendedAt', 'lastSpinAt', 'lastBigSpinAt',
           'isOnline', 'lastActiveAt', 'lastRedeemCode',
+          'authType', 'telegramId', 'username', 'todayEarning', 'referralCode', 'referralCount', 'lastActive',
           'createdAt', 'updatedAt'
         ]);
     }
 
     function isRefCodeUpgradeToTkdAction() {
       return isNotSuspendedExisting()
-        && incoming().diff(existing()).affectedKeys().hasOnly(['refCode', 'updatedAt'])
+        && incoming().diff(existing()).affectedKeys().hasOnly(['refCode', 'referralCode', 'updatedAt'])
+        && (!('referralCode' in incoming()) || incoming().referralCode == incoming().refCode)
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && !existing().refCode.matches('^TKD[0-9]{4}$')
         && incoming().refCode.matches('^TKD[0-9]{4}$')
         && existsAfter(/databases/$(database)/documents/referralCodes/$(incoming().refCode))
-        && getAfter(/databases/$(database)/documents/referralCodes/$(incoming().refCode)).data.ownerId == request.auth.uid;
+        && getAfter(/databases/$(database)/documents/referralCodes/$(incoming().refCode)).data.ownerId == currentActorId();
     }
 
     function isPresenceHeartbeatAction() {
-      return incoming().diff(existing()).affectedKeys().hasOnly(['isOnline', 'lastActiveAt', 'updatedAt'])
+      return incoming().diff(existing()).affectedKeys().hasOnly(['isOnline', 'lastActiveAt', 'lastActive', 'updatedAt'])
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().isOnline is bool
-        && incoming().lastActiveAt == request.time;
+        && incoming().lastActiveAt == request.time
+        && (!('lastActive' in incoming()) || incoming().lastActive == request.time);
     }
 
     function isRedeemCodeAction() {
       return isNotSuspendedExisting()
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'balance', 'totalEarned', 'dailyDate', 'dailyTodayEarn', 'lastRedeemCode', 'updatedAt'
+          'balance', 'totalEarned', 'dailyDate', 'dailyTodayEarn', 'todayEarning', 'lastRedeemCode', 'updatedAt'
         ])
+        && (!('todayEarning' in incoming()) || sameMoneyDelta(incoming().todayEarning, 0, incoming().dailyTodayEarn, 0))
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
@@ -560,12 +590,12 @@ service cloud.firestore {
         && incoming().lastRedeemCode.size() >= 3
         && incoming().lastRedeemCode.size() <= 32
         && incoming().lastRedeemCode.matches('^[A-Z0-9_\\-]+$')
-        && !exists(/databases/$(database)/documents/redeemClaims/$(incoming().lastRedeemCode + '_' + request.auth.uid))
+        && !exists(/databases/$(database)/documents/redeemClaims/$(incoming().lastRedeemCode + '_' + currentActorId()))
         && incoming().balance > existing().balance
         && sameMoneyDelta(
           incoming().balance,
           existing().balance,
-          getAfter(/databases/$(database)/documents/redeemClaims/$(incoming().lastRedeemCode + '_' + request.auth.uid)).data.amount,
+          getAfter(/databases/$(database)/documents/redeemClaims/$(incoming().lastRedeemCode + '_' + currentActorId())).data.amount,
           0
         )
         && sameMoneyDelta(incoming().balance, existing().balance, incoming().totalEarned, existing().totalEarned)
@@ -578,8 +608,8 @@ service cloud.firestore {
 
     function isAdminUserAdjustmentAction() {
       return incoming().diff(existing()).affectedKeys().hasOnly([
-          'balance', 'totalEarned', 'referrals', 'refEarned', 'dailyDate', 'dailyTodayEarn',
-          'suspended', 'suspensionReason', 'suspendedAt', 'updatedAt'
+          'balance', 'totalEarned', 'referrals', 'referralCount', 'refEarned', 'dailyDate', 'dailyTodayEarn',
+          'todayEarning', 'suspended', 'suspensionReason', 'suspendedAt', 'updatedAt'
         ])
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
@@ -589,12 +619,12 @@ service cloud.firestore {
     // ===== Collections =====
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow list: if isAdmin() || (isSignedIn() && resource.data.uid == currentActorId());
 
       allow create: if isValidId(userId)
         && isOwner(userId)
         && isValidUserAccount(incoming())
-        && incoming().uid == request.auth.uid
+        && incoming().uid == currentActorId()
         && incoming().role == 'user'
         && (!('suspended' in incoming()) || incoming().suspended == false)
         && incoming().referrals == 0
@@ -630,7 +660,7 @@ service cloud.firestore {
         allow create: if isValidId(userId) && isValidId(docId) && docId == 'vault'
           && isOwner(userId)
           && isValidPrivateVault(incoming())
-          && incoming().userId == request.auth.uid
+          && incoming().userId == currentActorId()
           && incoming().updatedAt == request.time;
         allow update: if isValidId(userId) && isValidId(docId) && docId == 'vault'
           && isOwner(userId)
@@ -647,7 +677,7 @@ service cloud.firestore {
 
       match /transactions/{txId} {
         allow get: if isValidId(userId) && isValidId(txId) && (isOwner(userId) || isAdmin());
-        allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+        allow list: if isAdmin() || (isSignedIn() && resource.data.userId == currentActorId());
         allow create: if isValidId(userId) && isValidId(txId)
           && (isOwner(userId) || isAdmin())
           && isValidTransaction(incoming())
@@ -658,20 +688,20 @@ service cloud.firestore {
 
       match /spins/{spinId} {
         allow get: if isValidId(userId) && isValidId(spinId) && (isOwner(userId) || isAdmin());
-        allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+        allow list: if isAdmin() || (isSignedIn() && resource.data.userId == currentActorId());
         allow create, update, delete: if false;
       }
     }
 
     match /withdrawals/{withdrawalId} {
-      allow get: if isValidId(withdrawalId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow get: if isValidId(withdrawalId) && isSignedIn() && (existing().userId == currentActorId() || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == currentActorId());
 
       allow create: if isValidId(withdrawalId)
         && isSignedIn()
         && isValidWithdrawal(incoming())
-        && incoming().userId == request.auth.uid
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.referrals >= 5
+        && incoming().userId == currentActorId()
+        && get(/databases/$(database)/documents/users/$(currentActorId())).data.referrals >= 5
         && incoming().method == 'bKash'
         && 'fee' in incoming()
         && 'totalAmount' in incoming()
@@ -702,17 +732,17 @@ service cloud.firestore {
         && isSignedIn()
         && isValidReferralCode(incoming())
         && incoming().refCode == refCode
-        && incoming().ownerId == request.auth.uid
+        && incoming().ownerId == currentActorId()
         && incoming().createdAt == request.time;
       allow update, delete: if false;
     }
 
     match /referralClaims/{claimId} {
       allow get: if isValidId(claimId) && isSignedIn()
-        && (claimId == request.auth.uid
-          || (resource != null && (existing().referredUid == request.auth.uid || existing().referrerUid == request.auth.uid))
+        && (claimId == currentActorId()
+          || (resource != null && (existing().referredUid == currentActorId() || existing().referrerUid == currentActorId()))
           || isAdmin());
-      allow list: if isAdmin() || (isSignedIn() && (resource.data.referrerUid == request.auth.uid || resource.data.referredUid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && (resource.data.referrerUid == currentActorId() || resource.data.referredUid == currentActorId()));
       allow create: if isValidId(claimId)
         && isSignedIn()
         && isValidReferralClaim(incoming())
@@ -732,7 +762,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (
-            claimId == request.auth.uid
+            claimId == currentActorId()
             && incoming().approvedTasksCount == 0
             && incoming().status == 'pending'
             && incoming().friendClaimed == false
@@ -775,7 +805,7 @@ service cloud.firestore {
             ])
           )
           || (
-            existing().referrerUid == request.auth.uid
+            existing().referrerUid == currentActorId()
             && incoming().amount == existing().amount
             && (!('friendAmount' in existing()) || incoming().friendAmount == existing().friendAmount)
             && (!('minTasks' in existing()) || incoming().minTasks == existing().minTasks)
@@ -788,7 +818,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
           )
           || (
-            existing().referredUid == request.auth.uid
+            existing().referredUid == currentActorId()
             && incoming().amount == existing().amount
             && (!('friendAmount' in existing()) || incoming().friendAmount == existing().friendAmount)
             && (!('minTasks' in existing()) || incoming().minTasks == existing().minTasks)
@@ -812,7 +842,7 @@ service cloud.firestore {
         && isValidRedeemCode(incoming())
         && incoming().code == codeId
         && incoming().claimedCount == 0
-        && incoming().createdBy == request.auth.uid
+        && incoming().createdBy == currentActorId()
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
@@ -838,8 +868,7 @@ service cloud.firestore {
             && incoming().active == existing().active
             && incoming().claimedCount == existing().claimedCount + 1
             && incoming().diff(existing()).affectedKeys().hasOnly(['claimedCount', 'updatedAt'])
-            && !exists(/databases/$(database)/documents/redeemClaims/$(codeId + '_' + request.auth.uid))
-            && existsAfter(/databases/$(database)/documents/redeemClaims/$(codeId + '_' + request.auth.uid))
+            && !exists(/databases/$(database)/documents/redeemClaims/$(codeId + '_' + currentActorId()))
           )
         );
 
@@ -850,16 +879,16 @@ service cloud.firestore {
       allow get: if isValidId(claimId) && isSignedIn()
         && (
           isAdmin()
-          || claimId.matches('^[A-Z0-9_\\-]+_' + request.auth.uid + '$')
-          || (resource != null && existing().userId == request.auth.uid)
+          || claimId.matches('^[A-Z0-9_\\-]+_' + currentActorId() + '$')
+          || (resource != null && existing().userId == currentActorId())
         );
-      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == currentActorId());
 
       allow create: if isValidId(claimId)
         && isSignedIn()
         && isValidRedeemClaim(incoming())
-        && incoming().userId == request.auth.uid
-        && claimId == incoming().code + '_' + request.auth.uid
+        && incoming().userId == currentActorId()
+        && claimId == incoming().code + '_' + currentActorId()
         && incoming().createdAt == request.time
         && sameMoneyDelta(
           incoming().amount,
@@ -896,13 +925,13 @@ service cloud.firestore {
     }
 
     match /accountSubmissions/{submissionId} {
-      allow get: if isValidId(submissionId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow get: if isValidId(submissionId) && isSignedIn() && (existing().userId == currentActorId() || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == currentActorId());
 
       allow create: if isValidId(submissionId)
         && isSignedIn()
         && isValidAccountSubmission(incoming())
-        && incoming().userId == request.auth.uid
+        && incoming().userId == currentActorId()
         && incoming().status == 'পেন্ডিং'
         && (!('adminNote' in incoming()) || incoming().adminNote == null)
         && (
@@ -930,7 +959,7 @@ service cloud.firestore {
 
     match /supportThreads/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == currentActorId());
 
       allow create: if isValidId(userId)
         && isValidSupportThread(incoming())
@@ -970,13 +999,13 @@ service cloud.firestore {
 
       match /messages/{messageId} {
         allow get: if isValidId(userId) && isValidId(messageId) && (isOwner(userId) || isAdmin());
-        allow list: if isAdmin() || (isSignedIn() && resource.data.threadId == request.auth.uid);
+        allow list: if isAdmin() || (isSignedIn() && resource.data.threadId == currentActorId());
         allow create: if isValidId(userId)
           && isValidId(messageId)
           && isSignedIn()
           && isValidSupportMessage(incoming())
           && incoming().threadId == userId
-          && incoming().senderId == request.auth.uid
+          && incoming().senderId == currentActorId()
           && incoming().createdAt == request.time
           && existsAfter(/databases/$(database)/documents/supportThreads/$(userId))
           && (

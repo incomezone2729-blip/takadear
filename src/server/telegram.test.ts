@@ -126,3 +126,77 @@ test('sendTelegramNotification skips when unconfigured and posts JSON payload wh
   assert.equal(calledBody.parse_mode, 'HTML');
   assert.match(String(calledBody.text), /টাস্ক সম্পন্ন আয়/);
 });
+
+import crypto from 'node:crypto';
+import {
+  parseTelegramUnsafeMiniAppInput,
+  verifyTelegramWebAppInitData,
+} from './telegram';
+
+function buildSignedTelegramInitData(params: Record<string, string>, botToken: string): string {
+  const entries = Object.entries(params).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  const checkString = entries.map(([k, v]) => `${k}=${v}`).join('\n');
+  const secretKey = crypto.createHmac('sha256', 'WebAppData').update(botToken).digest();
+  const hash = crypto.createHmac('sha256', secretKey).update(checkString).digest('hex');
+  const sp = new URLSearchParams(params);
+  sp.set('hash', hash);
+  return sp.toString();
+}
+
+test('verifyTelegramWebAppInitData validates authentic signatures and rejects tampered or expired payloads', () => {
+  const botToken = '99887766:AAFakeTelegramBotTokenForTest';
+  const nowSec = 1700000100;
+  const userJson = JSON.stringify({
+    id: 556677889,
+    first_name: 'Rafi',
+    last_name: 'Ahmed',
+    username: 'rafi_tg',
+  });
+
+  const validInitData = buildSignedTelegramInitData(
+    {
+      auth_date: String(nowSec - 60),
+      start_param: 'TKD4567',
+      user: userJson,
+    },
+    botToken
+  );
+
+  const okRes = verifyTelegramWebAppInitData(validInitData, botToken, nowSec);
+  assert.equal(okRes.ok, true);
+  if (okRes.ok) {
+    assert.equal(okRes.data.telegramId, '556677889');
+    assert.equal(okRes.data.firstName, 'Rafi');
+    assert.equal(okRes.data.lastName, 'Ahmed');
+    assert.equal(okRes.data.username, 'rafi_tg');
+    assert.equal(okRes.data.startParam, 'TKD4567');
+  }
+
+  // Tampered start_param fails HMAC check
+  const tampered = validInitData.replace('TKD4567', 'TKD9999');
+  assert.equal(verifyTelegramWebAppInitData(tampered, botToken, nowSec).ok, false);
+
+  // Wrong bot token fails HMAC check
+  assert.equal(verifyTelegramWebAppInitData(validInitData, 'wrong:token', nowSec).ok, false);
+
+  // Expired auth_date (> 24h) fails check
+  const expiredInitData = buildSignedTelegramInitData(
+    {
+      auth_date: String(nowSec - 90000),
+      user: userJson,
+    },
+    botToken
+  );
+  assert.equal(verifyTelegramWebAppInitData(expiredInitData, botToken, nowSec).ok, false);
+
+  // Fallback unsafe mini app parser extracts sanitized fields when initData token isn't configured
+  const parsedUnsafe = parseTelegramUnsafeMiniAppInput({
+    unsafeUser: { id: 556677889, first_name: 'Rafi', username: '@rafi_tg' },
+    startParam: ' tkd4567 ',
+  });
+  assert.ok(parsedUnsafe);
+  assert.equal(parsedUnsafe?.telegramId, '556677889');
+  assert.equal(parsedUnsafe?.username, 'rafi_tg');
+  assert.equal(parsedUnsafe?.startParam, 'TKD4567');
+});
+

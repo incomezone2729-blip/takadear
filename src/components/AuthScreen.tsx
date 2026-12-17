@@ -9,6 +9,7 @@ import {
 import {
   DEFAULT_REFERRAL_SETTINGS,
   fmtBnReward,
+  isInternalTelegramAuthEmail,
   validateConfirmPassword,
   validateEmail,
   validatePassword,
@@ -80,6 +81,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setErrorMsg(emailErr);
       return;
     }
+    if (isInternalTelegramAuthEmail(email)) {
+      setErrorMsg('এই ইমেইল ডোমেইনটি শুধুমাত্র টেলিগ্রাম মিনি অ্যাপের জন্য সংরক্ষিত');
+      return;
+    }
 
     const passErr = validatePassword(password);
     if (passErr) {
@@ -121,6 +126,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     const emailErr = validateEmail(email);
     if (emailErr) {
       setErrorMsg('পাসওয়ার্ড রিসেট করতে প্রথমে আপনার নিবন্ধিত ইমেইল লিখুন');
+      return;
+    }
+    if (isInternalTelegramAuthEmail(email)) {
+      setErrorMsg('টেলিগ্রাম অ্যাকাউন্টের পাসওয়ার্ড রিসেটের প্রয়োজন নেই');
       return;
     }
     setSubmitting(true);

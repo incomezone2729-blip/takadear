@@ -5,7 +5,9 @@ import {
   analyzeLegacyUserAccount,
   buildPasswordResetUrl,
   buildReferralLink,
+  buildReferralLinkForUser,
   buildReferralShareMessage,
+  buildTelegramBotReferralLink,
   calculateNextStreak,
   calculateUserLevel,
   calculateWithdrawalFee,
@@ -16,8 +18,11 @@ import {
   DEFAULT_REFERRAL_SETTINGS,
   DEFAULT_WITHDRAWAL_SETTINGS,
   deriveDisplayName,
+  detectTelegramWebAppContext,
   evaluateReferralTaskProgress,
   extractUserIdFromRefCode,
+  formatTelegramDisplayName,
+  formatTelegramMaskedLabel,
   filterAccountSubmissionsByPlatform,
   filterAccountSubmissionsByStatus,
   filterAdminTransactions,
@@ -37,6 +42,7 @@ import {
   getSuccessfulReferralCount,
   hasRequiredReferralsForWithdrawal,
   isAdminEmail,
+  isInternalTelegramAuthEmail,
   isPasswordResetReturnPath,
   isReferralApprovedTaskQualified,
   isReferralQualified,
@@ -56,6 +62,7 @@ import {
   PUBLIC_APP_ORIGIN,
   REFERRAL_BONUS,
   REFERRAL_MIN_TASKS,
+  resolveActorUidFromAuthUser,
   roundMoney,
   SIGNUP_BONUS,
   sortSupportThreads,
@@ -895,6 +902,76 @@ test('Presence active window, login IP deduplication, and promo redeem code vali
   assert.equal(plan.needsRepair, false);
   assert.deepEqual(plan.keysToDelete, []);
 });
+
+test('Hybrid Telegram Mini App detection, actor UID resolution, and bot vs browser referral links', () => {
+  // Normal browser URL with ?start= or ?ref=
+  assert.deepEqual(parseReferralEntryFromUrl('/', '?start=tkd7788'), {
+    initialRefCode: 'TKD7788',
+    defaultToSignup: true,
+  });
+  assert.deepEqual(parseReferralEntryFromUrl('/register', '?ref=tkd1234'), {
+    initialRefCode: 'TKD1234',
+    defaultToSignup: true,
+  });
+
+  // Normal browser context returns null from Telegram detector
+  assert.equal(detectTelegramWebAppContext({ location: { search: '?ref=TKD1234' } }), null);
+
+  // Telegram Mini App context detection
+  const tgCtx = detectTelegramWebAppContext({
+    Telegram: {
+      WebApp: {
+        initData: 'auth_date=1700000000&user=%7B%22id%22%3A987654321%7D&hash=abc',
+        initDataUnsafe: {
+          user: { id: 987654321, first_name: 'Karim', last_name: 'Mia', username: '@karim_dev' },
+          start_param: 'tkd4321',
+        },
+      },
+    },
+    location: { search: '' },
+  });
+  assert.ok(tgCtx);
+  assert.equal(tgCtx?.isTelegramMiniApp, true);
+  assert.equal(tgCtx?.telegramId, '987654321');
+  assert.equal(tgCtx?.actorUid, 'tg_987654321');
+  assert.equal(tgCtx?.displayName, 'Karim Mia');
+  assert.equal(tgCtx?.username, 'karim_dev');
+  assert.equal(tgCtx?.startParam, 'TKD4321');
+
+  // Actor UID & internal Telegram email resolution
+  assert.equal(isInternalTelegramAuthEmail('tg_987654321-a1b2c3d4e5f6@tg.takadear.app'), true);
+  assert.equal(isInternalTelegramAuthEmail('user@gmail.com'), false);
+  assert.equal(
+    resolveActorUidFromAuthUser({ uid: 'firebaseUid1', email: 'tg_987654321-a1b2c3d4e5f6@tg.takadear.app' }),
+    'tg_987654321'
+  );
+  assert.equal(resolveActorUidFromAuthUser({ uid: 'firebaseUid1', email: 'user@gmail.com' }), 'firebaseUid1');
+
+  // Masked label & display name formatting
+  assert.equal(formatTelegramDisplayName({ id: '987654321', username: 'karim_dev' }), '@karim_dev');
+  assert.equal(formatTelegramMaskedLabel('987654321', 'karim_dev'), '@karim_dev');
+  assert.equal(formatTelegramMaskedLabel('987654321', null), 'TG ***4321');
+
+  // Bot vs Browser referral link generation
+  assert.equal(buildTelegramBotReferralLink('tkd9900'), 'https://t.me/takadear_bot?start=TKD9900');
+  assert.equal(
+    buildReferralLinkForUser({ refCode: 'TKD9900', authType: 'telegram' }),
+    'https://t.me/takadear_bot?start=TKD9900'
+  );
+  assert.equal(
+    buildReferralLinkForUser({ refCode: 'TKD9900', authType: 'email' }),
+    'https://takadear.onrender.com/register?ref=TKD9900'
+  );
+  assert.match(
+    buildReferralShareMessage('TKD9900', 2, 1, '', 'telegram'),
+    /https:\/\/t\.me\/takadear_bot\?start=TKD9900/
+  );
+  assert.match(
+    buildReferralShareMessage('TKD9900', 2, 1, '', 'email'),
+    /https:\/\/takadear\.onrender\.com\/register\?ref=TKD9900/
+  );
+});
+
 
 
 

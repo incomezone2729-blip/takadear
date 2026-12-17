@@ -75,7 +75,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </span>
           </div>
           <p className="text-xs text-[var(--muted)] font-mono-num">
-            মাস্কড ইমেইল: {vault?.emailMasked || userEmail}
+            {account.authType === 'telegram' ? 'টেলিগ্রাম অ্যাকাউন্ট:' : 'মাস্কড ইমেইল:'}{' '}
+            {vault?.emailMasked || userEmail}
           </p>
         </div>
       </section>
@@ -99,6 +100,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
           <ReferralShareBox
             refCode={account.refCode}
+            authType={account.authType}
             referrerBonus={referralSettings.referrerBonus}
             friendBonus={referralSettings.friendBonus}
             referralDomain={referralSettings.referralDomain}
