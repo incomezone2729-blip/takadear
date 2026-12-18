@@ -952,6 +952,7 @@ service cloud.firestore {
           !exists(/databases/$(database)/documents/taskSettings/account_sell)
           || (incoming().platform == 'gmail' && get(/databases/$(database)/documents/taskSettings/account_sell).data.gmailEnabled == true)
           || (incoming().platform == 'facebook' && get(/databases/$(database)/documents/taskSettings/account_sell).data.facebookEnabled == true)
+          || (incoming().platform == 'instagram' && (!('instagramEnabled' in get(/databases/$(database)/documents/taskSettings/account_sell).data) || get(/databases/$(database)/documents/taskSettings/account_sell).data.instagramEnabled == true))
         )
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;

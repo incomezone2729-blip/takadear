@@ -43,6 +43,7 @@ import {
   fetchUserAccountSubmissions,
   fetchUserActivity,
   fetchWithdrawalSettings,
+  performAdWatchReward,
   performDailyCheckin,
   submitAccountForSale,
   submitEncryptedWithdrawal,
@@ -66,6 +67,7 @@ import {
   type WithdrawalRecord,
 } from './services/firestoreService';
 import {
+  AD_REWARD_BDT,
   buildPasswordResetUrl,
   calculateUserLevel,
   DEFAULT_ACCOUNT_SELL_SETTINGS,
@@ -78,6 +80,7 @@ import {
   isAdminEmail,
   isInternalTelegramAuthEmail,
   isPasswordResetReturnPath,
+  MAX_DAILY_ADS,
   parseAuthActionFromUrl,
   parseReferralEntryFromUrl,
   PUBLIC_APP_ORIGIN,
@@ -101,6 +104,7 @@ import { WalletView } from './components/WalletView';
 import { ProfileView } from './components/ProfileView';
 import { AdminView } from './components/AdminView';
 import { AccountSellPage } from './components/AccountSellPage';
+import { AdsEarnView } from './components/AdsEarnView';
 import { LiveSupportChat } from './components/LiveSupportChat';
 import { Modal } from './components/Modal';
 import { Toast, type ToastVariant } from './components/Toast';
@@ -212,6 +216,7 @@ export default function App() {
   const wasSignedOutRef = useRef(true);
   const toastTimerRef = useRef<number | null>(null);
   const walletActionLockRef = useRef(false);
+  const monetagInAppInitRef = useRef(false);
   const accountRef = useRef<UserAccount | null>(null);
   accountRef.current = account;
 
@@ -224,6 +229,49 @@ export default function App() {
   const actorUid = isTelegramSession ? (tgActorUid as string) : firebaseActorUid;
   const hasActiveSession =
     isTelegramSession || Boolean(firebaseUser && (!tgContext || firebaseActorUid === tgContext.actorUid));
+
+  useEffect(() => {
+    if (!hasActiveSession || showAdmin || monetagInAppInitRef.current) return;
+    let cancelled = false;
+    let attempts = 0;
+
+    const tryInitInApp = (): boolean => {
+      if (cancelled || monetagInAppInitRef.current) return true;
+      const sdkFn = window.show_12503989;
+      if (typeof sdkFn !== 'function') return false;
+      monetagInAppInitRef.current = true;
+      try {
+        void Promise.resolve(
+          sdkFn({
+            type: 'inApp',
+            inAppSettings: {
+              frequency: 2,
+              capping: 0.1,
+              interval: 30,
+              timeout: 5,
+              everyPage: false,
+            },
+          })
+        ).catch(() => {});
+      } catch {
+        // Ignore ad blocker or SDK load errors safely
+      }
+      return true;
+    };
+
+    if (tryInitInApp()) return;
+    const pollId = window.setInterval(() => {
+      attempts += 1;
+      if (tryInitInApp() || attempts >= 10) {
+        window.clearInterval(pollId);
+      }
+    }, 1000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(pollId);
+    };
+  }, [hasActiveSession, showAdmin]);
   const [resetOobCode, setResetOobCode] = useState<string>(
     () => parseAuthActionFromUrl(window.location.search).oobCode
   );
@@ -903,6 +951,7 @@ export default function App() {
     platform: AccountPlatform;
     identifier: string;
     password: string;
+    twoFactorKey?: string;
     note?: string;
   }) => {
     if (!hasActiveSession || !actorUid || !account) return;
@@ -914,6 +963,34 @@ export default function App() {
     await refreshAccountAndActivity();
     showToast('অ্যাকাউন্ট পেন্ডিং হিসেবে সাবমিট হয়েছে। অ্যাডমিন এপ্রুভ করলে টাকা যোগ হবে।', 'gold');
   };
+
+  const handleCompleteAdWatch = useCallback(
+    async (sessionToken: string, watchSeconds: number) => {
+      const currentAccount = accountRef.current;
+      if (!hasActiveSession || !actorUid || !currentAccount || walletActionLockRef.current) {
+        throw new Error('একটি লেনদেন চলছে, অনুগ্রহ করে অপেক্ষা করুন');
+      }
+      walletActionLockRef.current = true;
+      setBusy(true);
+      try {
+        const res = await performAdWatchReward(
+          actorUid,
+          currentAccount,
+          sessionToken,
+          watchSeconds
+        );
+        await refreshAccountAndActivity();
+        showToast(
+          `+৳${fmtAmount(AD_REWARD_BDT)} অ্যাড বোনাস যোগ হয়েছে! (${toBn(res.dailyAds)}/${toBn(MAX_DAILY_ADS)})`,
+          'ok'
+        );
+      } finally {
+        walletActionLockRef.current = false;
+        setBusy(false);
+      }
+    },
+    [hasActiveSession, actorUid, refreshAccountAndActivity, showToast]
+  );
 
   if (booting || !authResolved) {
     return (
@@ -1200,7 +1277,11 @@ export default function App() {
             {NAV_ITEMS.map(({ id, label, Icon }) => {
               const active =
                 page === id ||
-                (id === 'tasks' && (page === 'gmail-task' || page === 'facebook-task'));
+                (id === 'tasks' &&
+                  (page === 'gmail-task' ||
+                    page === 'facebook-task' ||
+                    page === 'instagram-task' ||
+                    page === 'ads-earn'));
               return (
                 <button
                   key={id}
@@ -1344,6 +1425,28 @@ export default function App() {
               onToast={showToast}
             />
           )}
+          {page === 'instagram-task' && (
+            <AccountSellPage
+              key="instagram"
+              platform="instagram"
+              sellSettings={accountSellSettings}
+              submissions={accountSubmissions}
+              onSubmitAccountSale={handleSubmitAccountSale}
+              onBackHome={() => setPage('home')}
+              onGoTasks={() => setPage('tasks')}
+              onToast={showToast}
+            />
+          )}
+          {page === 'ads-earn' && (
+            <AdsEarnView
+              account={account}
+              busy={busy}
+              onCompleteAdWatch={handleCompleteAdWatch}
+              onBackHome={() => setPage('home')}
+              onGoTasks={() => setPage('tasks')}
+              onToast={showToast}
+            />
+          )}
           {page === 'tasks' && (
             <TasksView
               account={account}
@@ -1352,6 +1455,7 @@ export default function App() {
               referrerClaims={referrerClaims}
               submissions={accountSubmissions}
               onSubmitAccountSale={handleSubmitAccountSale}
+              onOpenAdsEarn={() => setPage('ads-earn')}
               onToast={showToast}
             />
           )}
@@ -1441,7 +1545,11 @@ export default function App() {
         {NAV_ITEMS.map(({ id, label, Icon }) => {
           const active =
             page === id ||
-            (id === 'tasks' && (page === 'gmail-task' || page === 'facebook-task'));
+            (id === 'tasks' &&
+              (page === 'gmail-task' ||
+                page === 'facebook-task' ||
+                page === 'instagram-task' ||
+                page === 'ads-earn'));
           return (
             <button
               key={id}

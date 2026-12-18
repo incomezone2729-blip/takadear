@@ -6,8 +6,10 @@ import { fileURLToPath } from 'node:url';
 import {
   decryptSensitiveData,
   encryptSensitiveData,
+  issueAdWatchSessionToken,
   issueTelegramSessionToken,
   signTransactionPayload,
+  verifyAdWatchSessionToken,
   verifyTelegramSessionToken,
   type VerifiedTelegramSession,
 } from './src/server/crypto.ts';
@@ -32,6 +34,8 @@ import {
   safeBodyObject,
 } from './src/server/httpHelpers.ts';
 import {
+  AD_REWARD_BDT,
+  AD_WATCH_SECONDS,
   isAdminEmail,
   isInternalTelegramAuthEmail,
   maskEmail,
@@ -253,7 +257,7 @@ async function createServer() {
       const type = typeof body.type === 'string' ? body.type : undefined;
       const value = body.value;
 
-      if (!value || typeof value !== 'string' || value.trim().length < 3 || value.length > 1024) {
+      if (!value || typeof value !== 'string' || value.trim().length < 3 || value.length > 1200) {
         res.status(400).json({ error: 'Invalid input value for encryption' });
         return;
       }
@@ -347,6 +351,19 @@ async function createServer() {
     })
   );
 
+  // 4c. Issue signed single-use ad watch timer session token (15s minimum)
+  app.post('/api/ads/start', requireFirebaseAuth, (req: AuthenticatedRequest, res) => {
+    const body = safeBodyObject(req.body);
+    const requestedMin = Number(body.minSeconds ?? AD_WATCH_SECONDS);
+    const effectiveMin = Math.max(
+      AD_WATCH_SECONDS,
+      Math.min(120, Math.round(Number.isFinite(requestedMin) ? requestedMin : AD_WATCH_SECONDS))
+    );
+    const actorUid = resolveRequestActorUid(req);
+    const session = issueAdWatchSessionToken(actorUid, effectiveMin);
+    res.json(session);
+  });
+
   // 5. Server-validated HMAC-SHA256 receipt signing for rewards, withdrawals, & account sales
   app.post(
     '/api/rewards/sign',
@@ -365,6 +382,7 @@ async function createServer() {
         return;
       }
 
+      const actorUid = resolveRequestActorUid(req);
       let valid = false;
       if (action === 'referral' && numericAmount >= 0.5 && numericAmount <= 500) {
         valid = true;
@@ -377,6 +395,23 @@ async function createServer() {
         numericAmount === STREAK_BONUS[(streakDay - 1) % STREAK_BONUS.length]
       ) {
         valid = true;
+      } else if (action === 'ad_watch') {
+        if (Math.abs(numericAmount - AD_REWARD_BDT) > 0.001) {
+          res.status(400).json({ error: 'অবৈধ অ্যাড পুরস্কারের পরিমাণ' });
+          return;
+        }
+        const check = verifyAdWatchSessionToken(
+          typeof body.adSessionToken === 'string' ? body.adSessionToken : '',
+          actorUid,
+          AD_WATCH_SECONDS,
+          Date.now(),
+          { consume: true }
+        );
+        if (!check.ok) {
+          res.status(400).json({ error: check.error });
+          return;
+        }
+        valid = true;
       } else if (
         action === 'withdrawal' &&
         numericAmount >= MIN_WITHDRAW &&
@@ -388,7 +423,7 @@ async function createServer() {
         action === 'account_submit' &&
         numericAmount >= 1 &&
         numericAmount <= 100000 &&
-        (platform === 'gmail' || platform === 'facebook')
+        (platform === 'gmail' || platform === 'facebook' || platform === 'instagram')
       ) {
         valid = true;
       } else if (
@@ -409,7 +444,6 @@ async function createServer() {
         return;
       }
 
-      const actorUid = resolveRequestActorUid(req);
       const signed = signTransactionPayload({
         uid: actorUid,
         action,

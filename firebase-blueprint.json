@@ -533,7 +533,7 @@
     },
     "TaskSellSettings": {
       "title": "TaskSellSettings",
-      "description": "Admin-controlled pricing and required passwords for Gmail Sell and Facebook Sell tasks.",
+      "description": "Admin-controlled pricing and required passwords for Gmail Sell, Facebook Sell, and Instagram Sell tasks.",
       "type": "object",
       "properties": {
         "gmailEnabled": {
@@ -561,6 +561,20 @@
           "maxLength": 120
         },
         "facebookNote": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "instagramEnabled": {
+          "type": "boolean"
+        },
+        "instagramPrice": {
+          "type": "number"
+        },
+        "instagramPassword": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "instagramNote": {
           "type": "string",
           "maxLength": 240
         },
@@ -606,7 +620,7 @@
     },
     "AccountSubmission": {
       "title": "AccountSubmission",
-      "description": "Pending, approved, or rejected Gmail/Facebook account sell submissions with AES-256-GCM encrypted credentials.",
+      "description": "Pending, approved, or rejected Gmail/Facebook/Instagram account sell submissions with AES-256-GCM encrypted credentials.",
       "type": "object",
       "properties": {
         "userId": {
@@ -622,7 +636,7 @@
         },
         "platform": {
           "type": "string",
-          "enum": ["gmail", "facebook"]
+          "enum": ["gmail", "facebook", "instagram"]
         },
         "identifier": {
           "type": "string",
@@ -633,6 +647,10 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 120
+        },
+        "twoFactorKey": {
+          "type": "string",
+          "maxLength": 200
         },
         "note": {
           "type": "string",
@@ -1045,7 +1063,7 @@
     },
     "/accountSubmissions/{submissionId}": {
       "schema": { "$ref": "#/entities/AccountSubmission" },
-      "description": "User-submitted Gmail and Facebook accounts awaiting admin approval or rejection."
+      "description": "User-submitted Gmail, Facebook, and Instagram accounts awaiting admin approval or rejection."
     },
     "/supportThreads/{userId}": {
       "schema": { "$ref": "#/entities/SupportThread" },

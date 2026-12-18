@@ -112,7 +112,7 @@ test('Dirty Dozen security invariants and tightened reward bounds are guarded in
   assert.match(rulesContent, /isValidPrivateVault\(data\)[\s\S]*'email', 'phone'/);
   assert.match(rulesContent, /isValidPrivateVault\(data\)[\s\S]*'registrationIp', 'currentIp', 'loginIps'/);
   assert.match(rulesContent, /isValidWithdrawal\(data\)[\s\S]*'accountNumber'/);
-  assert.match(rulesContent, /isValidAccountSubmission\(data\)[\s\S]*'identifier', 'password', 'note'/);
+  assert.match(rulesContent, /isValidAccountSubmission\(data\)[\s\S]*'identifier', 'password', 'twoFactorKey', 'note'/);
   // 14. Redeem codes (1-claim per user, admin-managed limits) and presence heartbeat
   assert.match(rulesContent, /function isValidRedeemCode\(data\)/);
   assert.match(rulesContent, /function isValidRedeemClaim\(data\)/);
@@ -129,6 +129,12 @@ test('Dirty Dozen security invariants and tightened reward bounds are guarded in
   assert.match(rulesContent, /'tg_'\s*\+\s*incoming\(\)\.telegramId\)\s*==\s*userId/);
   assert.match(rulesContent, /'authType',\s*'telegramId',\s*'username',\s*'todayEarning',\s*'referralCode',\s*'referralCount',\s*'lastActive'/);
   assert.doesNotMatch(rulesContent, /match \/redeemCodes\/\{codeId\}[\s\S]*existsAfter\([^)]*redeemClaims/);
+  // 16. Instagram Sell (with required 2FA key) & Ads Earn (+0.20 BDT, max 20 ads/day)
+  assert.match(rulesContent, /data\.platform in \['gmail', 'facebook', 'instagram'\]/);
+  assert.match(rulesContent, /'twoFactorKey'/);
+  assert.match(rulesContent, /instagram/);
+  assert.match(rulesContent, /function isAdWatchEarningAction\(\)/);
+  assert.match(rulesContent, /incoming\(\)\.dailyAds\s*<=\s*20/);
 });
 
 

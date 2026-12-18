@@ -5,6 +5,9 @@ export const REFERRAL_MIN_TASKS = 1;
 export const MIN_WITHDRAW = 100;
 export const MIN_WITHDRAW_REFERRALS = 5;
 export const STREAK_BONUS = [1, 2, 3, 4, 5] as const;
+export const AD_REWARD_BDT = 0.2;
+export const AD_WATCH_SECONDS = 15;
+export const MAX_DAILY_ADS = 20;
 
 export const ADMIN_EMAILS = ['incomezone2729@gmail.com'] as const;
 
@@ -775,7 +778,7 @@ export function filterAdminTransactions<
   });
 }
 
-export type AccountPlatform = 'gmail' | 'facebook';
+export type AccountPlatform = 'gmail' | 'facebook' | 'instagram';
 export type AccountSubmissionStatus = 'পেন্ডিং' | 'এপ্রুভড' | 'রিজেক্টেড';
 
 export interface AccountSellSettingsConfig {
@@ -787,6 +790,10 @@ export interface AccountSellSettingsConfig {
   facebookPrice: number;
   facebookPassword: string;
   facebookNote: string;
+  instagramEnabled: boolean;
+  instagramPrice: number;
+  instagramPassword: string;
+  instagramNote: string;
 }
 
 export const DEFAULT_ACCOUNT_SELL_SETTINGS: AccountSellSettingsConfig = {
@@ -798,10 +805,19 @@ export const DEFAULT_ACCOUNT_SELL_SETTINGS: AccountSellSettingsConfig = {
   facebookPrice: 25,
   facebookPassword: '',
   facebookNote: 'সক্রিয় ফেসবুক আইডি ও নির্ধারিত পাসওয়ার্ড সাবমিট করুন',
+  instagramEnabled: true,
+  instagramPrice: 30,
+  instagramPassword: '',
+  instagramNote: 'ইনস্টাগ্রাম ইউজারনেম, অ্যাডমিনের দেওয়া পাসওয়ার্ড এবং টু-ফ্যাক্টর কি (2FA Key) সাবমিট করুন',
 };
 
 export function maskAccountIdentifier(identifier: string): string {
   const trimmed = identifier.trim();
+  if (trimmed.startsWith('@') && !trimmed.includes('.')) {
+    const handle = trimmed.slice(1);
+    if (handle.length <= 3) return '@***';
+    return `@${handle.slice(0, 2)}***${handle.slice(-2)}`;
+  }
   if (trimmed.includes('@')) return maskEmail(trimmed);
   if (validateBangladeshMobile(trimmed)) return maskPhoneNumber(trimmed);
   if (trimmed.length <= 5) return '***';
@@ -811,13 +827,27 @@ export function maskAccountIdentifier(identifier: string): string {
 export function validateAccountSubmissionInput(
   platform: AccountPlatform,
   identifier: string,
-  password: string
+  password: string,
+  twoFactorKey?: string
 ): string | null {
   const cleanId = identifier.trim();
   const cleanPass = password.trim();
   if (platform === 'gmail') {
     const emailErr = validateEmail(cleanId);
     if (emailErr) return 'সঠিক জিমেইল ঠিকানা লিখুন';
+  } else if (platform === 'instagram') {
+    const cleanHandle = cleanId.replace(/^@+/, '');
+    if (cleanHandle.length < 2 || /\s/.test(cleanId)) {
+      return 'সঠিক ইনস্টাগ্রাম ইউজারনেম লিখুন (স্পেস ছাড়া)';
+    }
+    if (cleanId.length > 120) return 'ইউজারনেম সর্বোচ্চ ১২০ অক্ষর হতে পারে';
+    const clean2fa = (twoFactorKey || '').trim();
+    if (clean2fa.length < 4) {
+      return 'সঠিক টু-ফ্যাক্টর কি (2FA Key) দিন (কমপক্ষে ৪ অক্ষর)';
+    }
+    if (clean2fa.length > 200) {
+      return 'টু-ফ্যাক্টর কি সর্বোচ্চ ২০০ অক্ষর হতে পারে';
+    }
   } else {
     if (cleanId.length < 4) return 'সঠিক ফেসবুক আইডি, মোবাইল নম্বর বা ইমেইল লিখুন';
     if (cleanId.length > 120) return 'আইডি সর্বোচ্চ ১২০ অক্ষর হতে পারে';
@@ -834,10 +864,21 @@ export function validateTaskSellSettings(settings: AccountSellSettingsConfig): s
   if (!Number.isFinite(settings.facebookPrice) || settings.facebookPrice < 1 || settings.facebookPrice > 100000) {
     return 'ফেসবুক সেলের দাম ১৳ থেকে ১,০০,০০০৳ এর মধ্যে হতে হবে';
   }
-  if (settings.gmailPassword.length > 120 || settings.facebookPassword.length > 120) {
+  if (!Number.isFinite(settings.instagramPrice) || settings.instagramPrice < 1 || settings.instagramPrice > 100000) {
+    return 'ইনস্টাগ্রাম সেলের দাম ১৳ থেকে ১,০০,০০০৳ এর মধ্যে হতে হবে';
+  }
+  if (
+    settings.gmailPassword.length > 120 ||
+    settings.facebookPassword.length > 120 ||
+    settings.instagramPassword.length > 120
+  ) {
     return 'পাসওয়ার্ড সর্বোচ্চ ১২০ অক্ষরের হতে পারে';
   }
-  if (settings.gmailNote.length > 240 || settings.facebookNote.length > 240) {
+  if (
+    settings.gmailNote.length > 240 ||
+    settings.facebookNote.length > 240 ||
+    settings.instagramNote.length > 240
+  ) {
     return 'নির্দেশনা সর্বোচ্চ ২৪০ অক্ষরের হতে পারে';
   }
   return null;

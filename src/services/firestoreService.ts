@@ -24,6 +24,7 @@ import {
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import {
+  AD_REWARD_BDT,
   addMoney,
   analyzeLegacyUserAccount,
   calculateNextStreak,
@@ -50,6 +51,7 @@ import {
   isValidRedeemCodeFormat,
   maskAccountIdentifier,
   maskEmail,
+  MAX_DAILY_ADS,
   mergeDistinctLoginIp,
   MIN_WITHDRAW_REFERRALS,
   normalizeDailyCounters,
@@ -214,6 +216,7 @@ export interface AccountSubmissionRecord {
   platform: AccountPlatform;
   identifier?: string | null;
   password?: string | null;
+  twoFactorKey?: string | null;
   note?: string | null;
   maskedIdentifier: string;
   encryptedCredentials: string;
@@ -1567,6 +1570,142 @@ export async function performDailyCheckin(uid: string, account: UserAccount): Pr
   });
 }
 
+export async function performAdWatchReward(
+  uid: string,
+  account: UserAccount,
+  adSessionToken: string,
+  watchSeconds: number
+): Promise<{ reward: number; dailyAds: number }> {
+  return enqueueWalletOp(uid, async () => {
+    const userRef = doc(db, 'users', uid);
+    const today = todayKey();
+    const fallbackEmail = auth.currentUser?.email || `${uid}@takadear.app`;
+    let freshAccount = account;
+    try {
+      const repaired = await repairLegacyUserDocIfNeeded(
+        userRef,
+        uid,
+        fallbackEmail,
+        today,
+        account.name || auth.currentUser?.displayName || undefined
+      );
+      if (repaired) {
+        freshAccount = repaired;
+      }
+    } catch (repairErr) {
+      if (isPermissionDeniedError(repairErr)) {
+        handleFirestoreError(repairErr, OperationType.UPDATE, `users/${uid}`);
+      }
+    }
+
+    if (freshAccount.suspended) {
+      throw new Error('আপনার অ্যাকাউন্ট সাসপেন্ড করা হয়েছে');
+    }
+    const previewBase = normalizeDailyCounters(freshAccount, today);
+    if (Number(previewBase.dailyAds || 0) >= MAX_DAILY_ADS) {
+      throw new Error(`আজকের সর্বোচ্চ ${toBn(MAX_DAILY_ADS)}টি অ্যাড দেখা সম্পন্ন হয়েছে`);
+    }
+
+    const receipt = await signRewardReceipt({
+      action: 'ad_watch',
+      amount: AD_REWARD_BDT,
+      adSessionToken,
+      watchSeconds,
+    });
+
+    const txRef = doc(db, 'users', uid, 'transactions', makeDocId('tx'));
+    let lastCheckedRaw: Record<string, unknown> | null = null;
+
+    try {
+      const txRes = await runTransaction(db, async (tx) => {
+        const snap = await tx.get(userRef);
+        if (!snap.exists()) throw new Error('ব্যবহারকারী পাওয়া যায়নি');
+        lastCheckedRaw = snap.data() as Record<string, unknown>;
+        const u = lastCheckedRaw as unknown as UserAccount;
+        if (u.suspended) throw new Error('আপনার অ্যাকাউন্ট সাসপেন্ড করা হয়েছে');
+
+        const base = normalizeDailyCounters(u, today);
+        const currentAds = Math.trunc(Number(base.dailyAds || 0));
+        if (currentAds >= MAX_DAILY_ADS) {
+          throw new Error(`আজকের সর্বোচ্চ ${toBn(MAX_DAILY_ADS)}টি অ্যাড দেখা সম্পন্ন হয়েছে`);
+        }
+
+        const nextDailyAds = currentAds + 1;
+        const nextWallet = computeRewardCreditState(
+          Number(base.balance || 0),
+          Number(base.totalEarned || 0),
+          Number(base.dailyTodayEarn || 0),
+          AD_REWARD_BDT
+        );
+
+        tx.update(userRef, {
+          balance: nextWallet.balance,
+          totalEarned: nextWallet.totalEarned,
+          dailyDate: today,
+          dailyAds: nextDailyAds,
+          dailyTodayEarn: nextWallet.dailyTodayEarn,
+          todayEarning: nextWallet.dailyTodayEarn,
+          ...(u.dailyDate !== today
+            ? {
+                dailySpins: 0,
+                dailyTasks: {},
+              }
+            : {}),
+          updatedAt: serverTimestamp(),
+        });
+        tx.set(txRef, {
+          userId: uid,
+          type: 'in',
+          amount: AD_REWARD_BDT,
+          title: `অ্যাড দেখে আয় (#${toBn(nextDailyAds)})`,
+          icon: '📺',
+          receiptId: receipt.receiptId,
+          receiptSignature: receipt.receiptSignature,
+          createdAt: serverTimestamp(),
+        });
+
+        return {
+          reward: AD_REWARD_BDT,
+          dailyAds: nextDailyAds,
+          balance: nextWallet.balance,
+          userName: u.name,
+          refCode: u.refCode,
+        };
+      });
+
+      void notifyTelegramEvent({
+        type: 'ad_watch',
+        userName: txRes.userName,
+        refCode: txRes.refCode,
+        count: txRes.dailyAds,
+        amount: txRes.reward,
+        balance: txRes.balance,
+      });
+
+      return {
+        reward: txRes.reward,
+        dailyAds: txRes.dailyAds,
+      };
+    } catch (err) {
+      if (
+        err instanceof Error &&
+        (err.message.includes('সর্বোচ্চ') ||
+          err.message.includes('সাসপেন্ড') ||
+          err.message.includes('পাওয়া যায়নি'))
+      ) {
+        throw err;
+      }
+      if (isPermissionDeniedError(err)) {
+        logUserRuleDiagnostic('performAdWatchReward', uid, lastCheckedRaw, {
+          reward: AD_REWARD_BDT,
+          today,
+        });
+      }
+      handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
+    }
+  });
+}
+
 export async function submitEncryptedWithdrawal(
   uid: string,
   account: UserAccount,
@@ -1727,24 +1866,32 @@ export async function updateUserTheme(uid: string, theme: ThemeMode): Promise<vo
   }
 }
 
-// ===== Gmail & Facebook Account Sell Tasks =====
+// ===== Gmail, Facebook & Instagram Account Sell Tasks =====
+function parseAccountSellSettings(d?: Record<string, unknown> | null): AccountSellSettingsConfig {
+  if (!d) return { ...DEFAULT_ACCOUNT_SELL_SETTINGS };
+  return {
+    gmailEnabled: typeof d.gmailEnabled === 'boolean' ? d.gmailEnabled : true,
+    gmailPrice: Number(d.gmailPrice || DEFAULT_ACCOUNT_SELL_SETTINGS.gmailPrice),
+    gmailPassword: String(d.gmailPassword || ''),
+    gmailNote: String(d.gmailNote || DEFAULT_ACCOUNT_SELL_SETTINGS.gmailNote),
+    facebookEnabled: typeof d.facebookEnabled === 'boolean' ? d.facebookEnabled : true,
+    facebookPrice: Number(d.facebookPrice || DEFAULT_ACCOUNT_SELL_SETTINGS.facebookPrice),
+    facebookPassword: String(d.facebookPassword || ''),
+    facebookNote: String(d.facebookNote || DEFAULT_ACCOUNT_SELL_SETTINGS.facebookNote),
+    instagramEnabled: typeof d.instagramEnabled === 'boolean' ? d.instagramEnabled : true,
+    instagramPrice: Number(d.instagramPrice || DEFAULT_ACCOUNT_SELL_SETTINGS.instagramPrice),
+    instagramPassword: String(d.instagramPassword || ''),
+    instagramNote: String(d.instagramNote || DEFAULT_ACCOUNT_SELL_SETTINGS.instagramNote),
+  };
+}
+
 export async function fetchAccountSellSettings(): Promise<AccountSellSettingsConfig> {
   try {
     const snap = await getDoc(doc(db, 'taskSettings', 'account_sell'));
     if (!snap.exists()) {
       return { ...DEFAULT_ACCOUNT_SELL_SETTINGS };
     }
-    const d = snap.data();
-    return {
-      gmailEnabled: typeof d.gmailEnabled === 'boolean' ? d.gmailEnabled : true,
-      gmailPrice: Number(d.gmailPrice || DEFAULT_ACCOUNT_SELL_SETTINGS.gmailPrice),
-      gmailPassword: String(d.gmailPassword || ''),
-      gmailNote: String(d.gmailNote || DEFAULT_ACCOUNT_SELL_SETTINGS.gmailNote),
-      facebookEnabled: typeof d.facebookEnabled === 'boolean' ? d.facebookEnabled : true,
-      facebookPrice: Number(d.facebookPrice || DEFAULT_ACCOUNT_SELL_SETTINGS.facebookPrice),
-      facebookPassword: String(d.facebookPassword || ''),
-      facebookNote: String(d.facebookNote || DEFAULT_ACCOUNT_SELL_SETTINGS.facebookNote),
-    };
+    return parseAccountSellSettings(snap.data() as Record<string, unknown>);
   } catch {
     return { ...DEFAULT_ACCOUNT_SELL_SETTINGS };
   }
@@ -1761,17 +1908,7 @@ export function subscribeAccountSellSettings(
         onSettings({ ...DEFAULT_ACCOUNT_SELL_SETTINGS });
         return;
       }
-      const d = snap.data();
-      onSettings({
-        gmailEnabled: typeof d.gmailEnabled === 'boolean' ? d.gmailEnabled : true,
-        gmailPrice: Number(d.gmailPrice || DEFAULT_ACCOUNT_SELL_SETTINGS.gmailPrice),
-        gmailPassword: String(d.gmailPassword || ''),
-        gmailNote: String(d.gmailNote || DEFAULT_ACCOUNT_SELL_SETTINGS.gmailNote),
-        facebookEnabled: typeof d.facebookEnabled === 'boolean' ? d.facebookEnabled : true,
-        facebookPrice: Number(d.facebookPrice || DEFAULT_ACCOUNT_SELL_SETTINGS.facebookPrice),
-        facebookPassword: String(d.facebookPassword || ''),
-        facebookNote: String(d.facebookNote || DEFAULT_ACCOUNT_SELL_SETTINGS.facebookNote),
-      });
+      onSettings(parseAccountSellSettings(snap.data() as Record<string, unknown>));
     },
     (err) => {
       if (onError) onError(err);
@@ -1792,6 +1929,10 @@ export async function adminSaveAccountSellSettings(
       facebookPrice: Number(settings.facebookPrice),
       facebookPassword: settings.facebookPassword.trim().slice(0, 120),
       facebookNote: settings.facebookNote.trim().slice(0, 240),
+      instagramEnabled: Boolean(settings.instagramEnabled),
+      instagramPrice: Number(settings.instagramPrice),
+      instagramPassword: settings.instagramPassword.trim().slice(0, 120),
+      instagramNote: settings.instagramNote.trim().slice(0, 240),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
@@ -1943,21 +2084,33 @@ export async function submitAccountForSale(params: {
   platform: AccountPlatform;
   identifier: string;
   password: string;
+  twoFactorKey?: string;
   note?: string;
 }): Promise<AccountSubmissionRecord> {
-  const { uid, account, platform, identifier, password, note } = params;
+  const { uid, account, platform, identifier, password, twoFactorKey, note } = params;
   const liveSellCfg = await fetchAccountSellSettings();
-  const isEnabled = platform === 'gmail' ? liveSellCfg.gmailEnabled : liveSellCfg.facebookEnabled;
+  const isEnabled =
+    platform === 'gmail'
+      ? liveSellCfg.gmailEnabled
+      : platform === 'facebook'
+        ? liveSellCfg.facebookEnabled
+        : liveSellCfg.instagramEnabled;
   if (!isEnabled) {
     throw new Error('এই কাজটি বর্তমানে বন্ধ আছে — শীঘ্রই আসছে');
   }
   const officialPrice = roundMoney(
-    platform === 'gmail' ? liveSellCfg.gmailPrice : liveSellCfg.facebookPrice
+    platform === 'gmail'
+      ? liveSellCfg.gmailPrice
+      : platform === 'facebook'
+        ? liveSellCfg.facebookPrice
+        : liveSellCfg.instagramPrice
   );
 
+  const cleanTwoFactorKey = twoFactorKey?.trim() ? twoFactorKey.trim().slice(0, 200) : null;
   const payloadJson = JSON.stringify({
     identifier: identifier.trim(),
     password: password.trim(),
+    ...(cleanTwoFactorKey ? { twoFactorKey: cleanTwoFactorKey } : {}),
     note: note?.trim() || '',
   });
   const encryptedRes = await encryptFieldOnServer('credentials', payloadJson);
@@ -1981,6 +2134,7 @@ export async function submitAccountForSale(params: {
       platform,
       identifier: cleanIdentifier,
       password: cleanPassword,
+      twoFactorKey: cleanTwoFactorKey,
       note: cleanSubNote,
       maskedIdentifier,
       encryptedCredentials: encryptedRes.encrypted,
@@ -2018,6 +2172,7 @@ export async function submitAccountForSale(params: {
     platform,
     identifier: cleanIdentifier,
     password: cleanPassword,
+    twoFactorKey: cleanTwoFactorKey,
     note: cleanSubNote,
     maskedIdentifier,
     encryptedCredentials: encryptedRes.encrypted,
@@ -2056,6 +2211,7 @@ export async function fetchUserAccountSubmissions(uid: string): Promise<AccountS
           platform: data.platform as AccountPlatform,
           identifier: typeof data.identifier === 'string' ? data.identifier : null,
           password: typeof data.password === 'string' ? data.password : null,
+          twoFactorKey: typeof data.twoFactorKey === 'string' ? data.twoFactorKey : null,
           note: typeof data.note === 'string' ? data.note : null,
           maskedIdentifier: String(data.maskedIdentifier || '***'),
           encryptedCredentials: String(data.encryptedCredentials || ''),
@@ -2387,6 +2543,10 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardData> {
           typeof data.identifier === 'string' && data.identifier.trim() ? data.identifier.trim() : null;
         let resolvedPassword =
           typeof data.password === 'string' && data.password.trim() ? data.password.trim() : null;
+        let resolvedTwoFactorKey =
+          typeof data.twoFactorKey === 'string' && data.twoFactorKey.trim()
+            ? data.twoFactorKey.trim()
+            : null;
         let resolvedNote = typeof data.note === 'string' && data.note.trim() ? data.note.trim() : null;
 
         if (!resolvedIdentifier) {
@@ -2396,10 +2556,12 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardData> {
               const parsed = JSON.parse(decryptedRaw) as {
                 identifier?: string;
                 password?: string;
+                twoFactorKey?: string;
                 note?: string;
               };
               resolvedIdentifier = parsed.identifier ? String(parsed.identifier) : null;
               resolvedPassword = parsed.password ? String(parsed.password) : null;
+              resolvedTwoFactorKey = parsed.twoFactorKey ? String(parsed.twoFactorKey) : resolvedTwoFactorKey;
               resolvedNote = parsed.note ? String(parsed.note) : null;
             } catch {
               resolvedIdentifier = decryptedRaw;
@@ -2414,6 +2576,7 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardData> {
           platform: data.platform as AccountPlatform,
           identifier: resolvedIdentifier,
           password: resolvedPassword,
+          twoFactorKey: resolvedTwoFactorKey,
           note: resolvedNote,
           maskedIdentifier: String(data.maskedIdentifier || '***'),
           encryptedCredentials: String(data.encryptedCredentials || ''),
@@ -2635,13 +2798,19 @@ export async function adminDecryptWithdrawalNumber(
 export async function adminDecryptSubmissionCredentials(
   encryptedCredentials: string,
   ownerUid: string
-): Promise<{ identifier: string; password: string; note?: string }> {
+): Promise<{ identifier: string; password: string; twoFactorKey?: string; note?: string }> {
   const plain = await decryptFieldOnServer(encryptedCredentials, ownerUid);
   try {
-    const parsed = JSON.parse(plain) as { identifier?: string; password?: string; note?: string };
+    const parsed = JSON.parse(plain) as {
+      identifier?: string;
+      password?: string;
+      twoFactorKey?: string;
+      note?: string;
+    };
     return {
       identifier: String(parsed.identifier || ''),
       password: String(parsed.password || ''),
+      twoFactorKey: parsed.twoFactorKey ? String(parsed.twoFactorKey) : '',
       note: parsed.note ? String(parsed.note) : '',
     };
   } catch {
@@ -2874,13 +3043,19 @@ export async function adminReviewAccountSubmission(
           updatedAt: serverTimestamp(),
         });
         const platform = currentSub.platform || submission.platform;
-        const platformLabel = platform === 'gmail' ? 'জিমেইল সেল' : 'ফেসবুক সেল';
+        const platformLabel =
+          platform === 'gmail'
+            ? 'জিমেইল সেল'
+            : platform === 'facebook'
+              ? 'ফেসবুক সেল'
+              : 'ইনস্টাগ্রাম সেল';
+        const platformIcon = platform === 'gmail' ? '📧' : platform === 'facebook' ? '📘' : '📸';
         tx.set(doc(db, 'users', submission.userId, 'transactions', makeDocId('tx')), {
           userId: submission.userId,
           type: 'in',
           amount: creditAmount,
           title: `${platformLabel} এপ্রুভড (${currentSub.maskedIdentifier || submission.maskedIdentifier})`,
-          icon: platform === 'gmail' ? '📧' : '📘',
+          icon: platformIcon,
           receiptId: approveReceipt.receiptId,
           receiptSignature: approveReceipt.receiptSignature,
           createdAt: serverTimestamp(),

@@ -269,7 +269,7 @@ export async function fetchAdminSecurityStatus(): Promise<AdminSecurityStatus> {
   );
 }
 
-export async function startAdWatchSession(minSeconds = 20): Promise<AdWatchSessionResponse> {
+export async function startAdWatchSession(minSeconds = 15): Promise<AdWatchSessionResponse> {
   return fetchAuthedJson<AdWatchSessionResponse>(
     '/api/ads/start',
     {
@@ -294,7 +294,7 @@ export async function signRewardReceipt(params: {
   amount: number;
   streakDay?: number;
   method?: string;
-  platform?: 'gmail' | 'facebook';
+  platform?: 'gmail' | 'facebook' | 'instagram';
   adSessionToken?: string;
   watchSeconds?: number;
 }): Promise<SignedReceiptResponse> {

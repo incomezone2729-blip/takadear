@@ -1,16 +1,31 @@
 import React, { useEffect, useState } from 'react';
-import { Copy, CheckCircle2, Clock, Mail, ShieldAlert, Users, XCircle } from 'lucide-react';
+import {
+  Copy,
+  CheckCircle2,
+  Clock,
+  KeyRound,
+  Mail,
+  ShieldAlert,
+  Tv,
+  Users,
+  XCircle,
+} from 'lucide-react';
 import type {
   AccountSubmissionRecord,
   ReferralClaimRecord,
   UserAccount,
 } from '../services/firestoreService';
 import {
+  AD_REWARD_BDT,
+  AD_WATCH_SECONDS,
   DEFAULT_REFERRAL_SETTINGS,
   fmtAmount,
   fmtBnReward,
   formatAppErrorMessage,
+  MAX_DAILY_ADS,
+  normalizeDailyCounters,
   toBn,
+  todayKey,
   validateAccountSubmissionInput,
   type AccountPlatform,
   type AccountSellSettingsConfig,
@@ -18,6 +33,7 @@ import {
 } from '../utils/takadearLogic';
 import { Modal } from './Modal';
 import { FacebookLogo } from './FacebookLogo';
+import { InstagramLogo } from './InstagramLogo';
 import { ReferralShareBox } from './ReferralShareBox';
 
 interface TasksViewProps {
@@ -30,8 +46,10 @@ interface TasksViewProps {
     platform: AccountPlatform;
     identifier: string;
     password: string;
+    twoFactorKey?: string;
     note?: string;
   }) => Promise<void>;
+  onOpenAdsEarn?: () => void;
   onToast: (msg: string, variant?: 'default' | 'ok' | 'err' | 'gold') => void;
 }
 
@@ -42,6 +60,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
   referrerClaims = [],
   submissions,
   onSubmitAccountSale,
+  onOpenAdsEarn,
   onToast,
 }) => {
   const [submitting, setSubmitting] = useState(false);
@@ -50,13 +69,22 @@ export const TasksView: React.FC<TasksViewProps> = ({
   const [sellModal, setSellModal] = useState<AccountPlatform | null>(null);
   const [sellIdentifier, setSellIdentifier] = useState('');
   const [sellPassword, setSellPassword] = useState('');
+  const [sellTwoFactorKey, setSellTwoFactorKey] = useState('');
   const [sellNote, setSellNote] = useState('');
   const [sellError, setSellError] = useState<string | null>(null);
+
+  const today = todayKey();
+  const normalized = normalizeDailyCounters(account, today);
+  const dailyAds = Math.max(0, Math.trunc(Number(normalized.dailyAds || 0)));
 
   useEffect(() => {
     if (!sellModal) return;
     const isEnabled =
-      sellModal === 'gmail' ? sellSettings.gmailEnabled : sellSettings.facebookEnabled;
+      sellModal === 'gmail'
+        ? sellSettings.gmailEnabled
+        : sellModal === 'facebook'
+          ? sellSettings.facebookEnabled
+          : sellSettings.instagramEnabled;
     if (!isEnabled) {
       setSellModal(null);
       onToast('এই কাজটি বর্তমানে বন্ধ — শীঘ্রই আসছে', 'gold');
@@ -64,16 +92,26 @@ export const TasksView: React.FC<TasksViewProps> = ({
   }, [sellModal, sellSettings, onToast]);
 
   const openSellModal = (platform: AccountPlatform) => {
-    const enabled = platform === 'gmail' ? sellSettings.gmailEnabled : sellSettings.facebookEnabled;
+    const enabled =
+      platform === 'gmail'
+        ? sellSettings.gmailEnabled
+        : platform === 'facebook'
+          ? sellSettings.facebookEnabled
+          : sellSettings.instagramEnabled;
     if (!enabled) {
       onToast('এই কাজটি শীঘ্রই আসছে', 'gold');
       return;
     }
     const presetPassword =
-      platform === 'gmail' ? sellSettings.gmailPassword : sellSettings.facebookPassword;
+      platform === 'gmail'
+        ? sellSettings.gmailPassword
+        : platform === 'facebook'
+          ? sellSettings.facebookPassword
+          : sellSettings.instagramPassword;
     setSellModal(platform);
     setSellIdentifier('');
     setSellPassword(presetPassword || '');
+    setSellTwoFactorKey('');
     setSellNote('');
     setSellError(null);
   };
@@ -82,7 +120,12 @@ export const TasksView: React.FC<TasksViewProps> = ({
     e.preventDefault();
     if (!sellModal) return;
     setSellError(null);
-    const err = validateAccountSubmissionInput(sellModal, sellIdentifier, sellPassword);
+    const err = validateAccountSubmissionInput(
+      sellModal,
+      sellIdentifier,
+      sellPassword,
+      sellTwoFactorKey
+    );
     if (err) {
       setSellError(err);
       return;
@@ -93,7 +136,8 @@ export const TasksView: React.FC<TasksViewProps> = ({
         platform: sellModal,
         identifier: sellIdentifier.trim(),
         password: sellPassword.trim(),
-        note: sellModal === 'gmail' ? undefined : sellNote.trim(),
+        twoFactorKey: sellModal === 'instagram' ? sellTwoFactorKey.trim() : undefined,
+        note: sellModal === 'facebook' ? sellNote.trim() : undefined,
       });
       setSellModal(null);
     } catch (submitErr) {
@@ -115,6 +159,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
   const accountSellCards: Array<{
     platform: AccountPlatform;
     title: string;
+    shortName: string;
     icon: string;
     enabled: boolean;
     price: number;
@@ -124,6 +169,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
     {
       platform: 'gmail',
       title: 'জিমেইল সেল (Gmail Sell)',
+      shortName: 'জিমেইল',
       icon: '📧',
       enabled: sellSettings.gmailEnabled,
       price: sellSettings.gmailPrice,
@@ -133,31 +179,79 @@ export const TasksView: React.FC<TasksViewProps> = ({
     {
       platform: 'facebook',
       title: 'ফেসবুক সেল (Facebook Sell)',
+      shortName: 'ফেসবুক',
       icon: '📘',
       enabled: sellSettings.facebookEnabled,
       price: sellSettings.facebookPrice,
       password: sellSettings.facebookPassword,
       note: sellSettings.facebookNote,
     },
+    {
+      platform: 'instagram',
+      title: 'ইনস্টাগ্রাম সেল (Instagram Sell)',
+      shortName: 'ইনস্টাগ্রাম',
+      icon: '📸',
+      enabled: sellSettings.instagramEnabled,
+      price: sellSettings.instagramPrice,
+      password: sellSettings.instagramPassword,
+      note: sellSettings.instagramNote,
+    },
   ];
 
   const activeSellPrice =
-    sellModal === 'gmail' ? sellSettings.gmailPrice : sellSettings.facebookPrice;
+    sellModal === 'gmail'
+      ? sellSettings.gmailPrice
+      : sellModal === 'facebook'
+        ? sellSettings.facebookPrice
+        : sellSettings.instagramPrice;
   const activeSellAdminPass =
-    sellModal === 'gmail' ? sellSettings.gmailPassword : sellSettings.facebookPassword;
+    sellModal === 'gmail'
+      ? sellSettings.gmailPassword
+      : sellModal === 'facebook'
+        ? sellSettings.facebookPassword
+        : sellSettings.instagramPassword;
 
   return (
     <div className="space-y-6">
+      {/* Ads Earn Highlight Card */}
+      {onOpenAdsEarn && (
+        <section className="rounded-2xl bg-[var(--surface)] border border-[var(--primary)]/40 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="w-12 h-12 rounded-2xl bg-[var(--primary)]/15 border border-[var(--primary)]/30 text-[var(--primary)] flex items-center justify-center shrink-0">
+              <Tv className="w-6 h-6" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-bold">Ads Earn — বিজ্ঞাপন দেখে আয়</h2>
+                <span className="text-xs font-bold font-mono-num text-[var(--emerald)]">
+                  +৳{fmtAmount(AD_REWARD_BDT)} / {toBn(AD_WATCH_SECONDS)} সেকেন্ড
+                </span>
+              </div>
+              <p className="text-xs text-[var(--muted)] mt-0.5 font-mono-num">
+                আজকের অ্যাড: {toBn(dailyAds)} / {toBn(MAX_DAILY_ADS)}টি · প্রতিদিন সর্বোচ্চ ৳৪.০০ পর্যন্ত আয় করুন
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenAdsEarn}
+            className="min-h-[42px] px-5 py-2 rounded-xl bg-[var(--primary)] hover:opacity-95 text-white text-xs sm:text-sm font-semibold transition-opacity cursor-pointer whitespace-nowrap shrink-0"
+          >
+            Ads Earn খুলুন
+          </button>
+        </section>
+      )}
+
       {/* Featured Account Sell Tasks */}
       <section className="space-y-3.5">
         <div>
-          <h2 className="text-lg font-bold">জিমেইল ও ফেসবুক সেল টাস্ক</h2>
+          <h2 className="text-lg font-bold">জিমেইল, ফেসবুক ও ইনস্টাগ্রাম সেল টাস্ক</h2>
           <p className="text-xs text-[var(--muted)]">
             অ্যাডমিন যাচাই করে এপ্রুভ করলে টাকা ব্যালেন্সে যোগ হবে, রিজেক্ট করলে টাকা যোগ হবে না
           </p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {accountSellCards.map((card) => (
             <div
               key={card.platform}
@@ -169,7 +263,13 @@ export const TasksView: React.FC<TasksViewProps> = ({
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="w-12 h-12 rounded-2xl bg-[var(--surface-2)] border border-[var(--border)] flex items-center justify-center text-2xl shrink-0">
-                      {card.platform === 'gmail' ? card.icon : <FacebookLogo className="w-7 h-7" />}
+                      {card.platform === 'gmail' ? (
+                        card.icon
+                      ) : card.platform === 'facebook' ? (
+                        <FacebookLogo className="w-7 h-7" />
+                      ) : (
+                        <InstagramLogo className="w-7 h-7" />
+                      )}
                     </div>
                     <div className="min-w-0">
                       <h3 className="text-sm font-bold truncate">{card.title}</h3>
@@ -213,7 +313,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                 onClick={() => openSellModal(card.platform)}
                 className="w-full min-h-[42px] px-4 py-2 rounded-xl bg-[var(--primary)] hover:opacity-95 text-white text-xs font-semibold transition-opacity cursor-pointer disabled:bg-[var(--surface-2)] disabled:text-[var(--muted)] disabled:cursor-not-allowed"
               >
-                {card.enabled ? `${card.platform === 'gmail' ? 'জিমেইল' : 'ফেসবুক'} সাবমিট করুন` : 'শীঘ্রই আসছে'}
+                {card.enabled ? `${card.shortName} সাবমিট করুন` : 'শীঘ্রই আসছে'}
               </button>
             </div>
           ))}
@@ -229,15 +329,26 @@ export const TasksView: React.FC<TasksViewProps> = ({
               <div key={sub.id} className="p-4 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="w-10 h-10 rounded-xl bg-[var(--surface-2)] flex items-center justify-center text-lg shrink-0">
-                    {sub.platform === 'gmail' ? '📧' : <FacebookLogo className="w-6 h-6" />}
+                    {sub.platform === 'gmail' ? (
+                      '📧'
+                    ) : sub.platform === 'facebook' ? (
+                      <FacebookLogo className="w-6 h-6" />
+                    ) : (
+                      <InstagramLogo className="w-6 h-6" />
+                    )}
                   </div>
                   <div className="min-w-0">
                     <p className="text-sm font-semibold truncate">
-                      {sub.platform === 'gmail' ? 'জিমেইল সেল' : 'ফেসবুক সেল'} ·{' '}
-                      <span className="font-mono-num text-[var(--muted)]">{sub.maskedIdentifier}</span>
+                      {sub.platform === 'gmail'
+                        ? 'জিমেইল সেল'
+                        : sub.platform === 'facebook'
+                          ? 'ফেসবুক সেল'
+                          : 'ইনস্টাগ্রাম সেল'}{' '}
+                      · <span className="font-mono-num text-[var(--muted)]">{sub.maskedIdentifier}</span>
                     </p>
                     <p className="text-xs text-[var(--muted)] mt-0.5">
                       {sub.dateLabel}
+                      {sub.twoFactorKey ? ' · 2FA যুক্ত' : ''}
                       {sub.adminNote ? ` · নোট: ${sub.adminNote}` : ''}
                     </p>
                   </div>
@@ -311,11 +422,17 @@ export const TasksView: React.FC<TasksViewProps> = ({
         </button>
       </section>
 
-      {/* Gmail / Facebook Sell Submission Modal */}
+      {/* Gmail / Facebook / Instagram Sell Submission Modal */}
       <Modal
         open={sellModal !== null}
         onClose={() => setSellModal(null)}
-        title={sellModal === 'gmail' ? 'জিমেইল সেল সাবমিট করুন' : 'ফেসবুক সেল সাবমিট করুন'}
+        title={
+          sellModal === 'gmail'
+            ? 'জিমেইল সেল সাবমিট করুন'
+            : sellModal === 'facebook'
+              ? 'ফেসবুক সেল সাবমিট করুন'
+              : 'ইনস্টাগ্রাম সেল সাবমিট করুন'
+        }
       >
         {sellModal && (
           <form onSubmit={handleSellSubmit} className="space-y-4">
@@ -338,21 +455,31 @@ export const TasksView: React.FC<TasksViewProps> = ({
 
             <div>
               <label htmlFor="sell-identifier" className="block text-xs font-medium text-[var(--muted)] mb-1">
-                {sellModal === 'gmail' ? 'জিমেইল ঠিকানা' : 'ফেসবুক আইডি / মোবাইল নম্বর / ইমেইল'}
+                {sellModal === 'gmail'
+                  ? 'জিমেইল ঠিকানা'
+                  : sellModal === 'instagram'
+                    ? 'ইনস্টাগ্রাম ইউজারনেম'
+                    : 'ফেসবুক আইডি / মোবাইল নম্বর / ইমেইল'}
               </label>
               <input
                 id="sell-identifier"
                 type={sellModal === 'gmail' ? 'email' : 'text'}
                 value={sellIdentifier}
                 onChange={(e) => setSellIdentifier(e.target.value)}
-                placeholder={sellModal === 'gmail' ? 'example@gmail.com' : '017XXXXXXXX বা ইমেইল'}
+                placeholder={
+                  sellModal === 'gmail'
+                    ? 'example@gmail.com'
+                    : sellModal === 'instagram'
+                      ? '@username বা username'
+                      : '017XXXXXXXX বা ইমেইল'
+                }
                 className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-sm focus:outline-none focus:border-[var(--primary)]"
               />
             </div>
 
             <div>
               <label htmlFor="sell-password" className="block text-xs font-medium text-[var(--muted)] mb-1">
-                অ্যাকাউন্টের পাসওয়ার্ড
+                {sellModal === 'instagram' ? 'অ্যাডমিনের পাসওয়ার্ড' : 'অ্যাকাউন্টের পাসওয়ার্ড'}
               </label>
               <input
                 id="sell-password"
@@ -363,6 +490,27 @@ export const TasksView: React.FC<TasksViewProps> = ({
                 className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-sm font-mono-num focus:outline-none focus:border-[var(--primary)]"
               />
             </div>
+
+            {sellModal === 'instagram' && (
+              <div>
+                <label
+                  htmlFor="sell-2fa-key"
+                  className="block text-xs font-medium text-[var(--muted)] mb-1 flex items-center gap-1"
+                >
+                  <KeyRound className="w-3.5 h-3.5 text-[var(--primary)]" />
+                  <span>টু ফ্যাক্টর কি (2FA Key)</span>
+                </label>
+                <input
+                  id="sell-2fa-key"
+                  type="text"
+                  maxLength={200}
+                  value={sellTwoFactorKey}
+                  onChange={(e) => setSellTwoFactorKey(e.target.value)}
+                  placeholder="যেমন: JBSW Y3DP EHPK 3PXP বা 2FA সিক্রেট কি"
+                  className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-sm font-mono-num focus:outline-none focus:border-[var(--primary)]"
+                />
+              </div>
+            )}
 
             {sellModal === 'facebook' && (
               <div>

@@ -74,6 +74,7 @@ import {
 import { Modal } from './Modal';
 import { BkashLogo } from './BkashLogo';
 import { FacebookLogo } from './FacebookLogo';
+import { InstagramLogo } from './InstagramLogo';
 import { LiveSupportChat } from './LiveSupportChat';
 
 interface AdminViewProps {
@@ -877,7 +878,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
             >
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                  <h2 className="text-base font-bold">জিমেইল ও ফেসবুক সেল কন্ট্রোল</h2>
+                  <h2 className="text-base font-bold">জিমেইল, ফেসবুক ও ইনস্টাগ্রাম সেল কন্ট্রোল</h2>
                   <p className="text-xs text-[var(--muted)]">
                     এখান থেকে দাম ও নির্ধারিত পাসওয়ার্ড সেট করলে ইউজারদের টাস্ক পেজে সাথে সাথে আপডেট হবে
                   </p>
@@ -892,7 +893,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
                 {/* Gmail Settings */}
                 <div className="p-4 rounded-2xl bg-[var(--surface-2)] border border-[var(--border)] space-y-3">
                   <div className="flex items-center justify-between">
@@ -1036,6 +1037,78 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     />
                   </div>
                 </div>
+
+                {/* Instagram Settings */}
+                <div className="p-4 rounded-2xl bg-[var(--surface-2)] border border-[var(--border)] space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-sm font-bold flex items-center gap-2">
+                      <InstagramLogo className="w-5 h-5" />
+                      <span>ইনস্টাগ্রাম সেল (Instagram)</span>
+                    </h3>
+                    <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={sellForm.instagramEnabled}
+                        onChange={(e) =>
+                          setSellForm((prev) => ({ ...prev, instagramEnabled: e.target.checked }))
+                        }
+                        className="w-4 h-4 accent-[var(--primary)]"
+                      />
+                      <span>{sellForm.instagramEnabled ? 'চালু' : 'বন্ধ'}</span>
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor="cfg-ig-price" className="block text-xs text-[var(--muted)] mb-1">
+                        ইনস্টাগ্রামের দাম (৳)
+                      </label>
+                      <input
+                        id="cfg-ig-price"
+                        type="number"
+                        min="1"
+                        max="100000"
+                        value={sellForm.instagramPrice}
+                        onChange={(e) =>
+                          setSellForm((prev) => ({ ...prev, instagramPrice: Number(e.target.value) }))
+                        }
+                        className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-[var(--surface)] border border-[var(--border)] text-sm font-mono-num"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="cfg-ig-pass" className="block text-xs text-[var(--muted)] mb-1">
+                        নির্ধারিত পাসওয়ার্ড
+                      </label>
+                      <input
+                        id="cfg-ig-pass"
+                        type="text"
+                        maxLength={120}
+                        value={sellForm.instagramPassword}
+                        onChange={(e) =>
+                          setSellForm((prev) => ({ ...prev, instagramPassword: e.target.value }))
+                        }
+                        placeholder="যেমন: IgTaka@2026"
+                        className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-[var(--surface)] border border-[var(--border)] text-sm font-mono-num"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label htmlFor="cfg-ig-note" className="block text-xs text-[var(--muted)] mb-1">
+                      ইউজারের জন্য নির্দেশনা
+                    </label>
+                    <input
+                      id="cfg-ig-note"
+                      type="text"
+                      maxLength={240}
+                      value={sellForm.instagramNote}
+                      onChange={(e) =>
+                        setSellForm((prev) => ({ ...prev, instagramNote: e.target.value }))
+                      }
+                      className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-[var(--surface)] border border-[var(--border)] text-xs"
+                    />
+                  </div>
+                </div>
               </div>
             </form>
 
@@ -1081,10 +1154,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
                             <p className="text-sm font-bold flex items-center gap-1.5 flex-wrap">
                               {sub.platform === 'gmail' ? (
                                 <span>📧 জিমেইল সেল</span>
-                              ) : (
+                              ) : sub.platform === 'facebook' ? (
                                 <span className="inline-flex items-center gap-1.5">
                                   <FacebookLogo className="w-4 h-4 shrink-0" />
                                   <span>ফেসবুক সেল</span>
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1.5">
+                                  <InstagramLogo className="w-4 h-4 shrink-0" />
+                                  <span>ইনস্টাগ্রাম সেল</span>
                                 </span>
                               )}{' '}
                               · {renderLiveGreenDot(isUidLiveOnline(sub.userId))}
@@ -1174,6 +1252,24 @@ export const AdminView: React.FC<AdminViewProps> = ({
                                 </button>
                               )}
                             </div>
+                            {sub.twoFactorKey && (
+                              <div className="sm:col-span-2 flex items-center justify-between gap-2 pt-2 border-t border-[var(--border)]">
+                                <div className="min-w-0">
+                                  <span className="text-[var(--muted)] block">টু-ফ্যাক্টর কি (2FA Key)</span>
+                                  <span className="font-mono-num font-bold text-[var(--primary)] break-all">
+                                    {sub.twoFactorKey}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => copyText(sub.twoFactorKey || '', 'টু-ফ্যাক্টর কি')}
+                                  className="min-h-[32px] px-2.5 py-1 rounded-lg bg-[var(--surface)] border border-[var(--border)] flex items-center gap-1 cursor-pointer shrink-0"
+                                >
+                                  <Copy className="w-3 h-3" />
+                                  <span>কপি</span>
+                                </button>
+                              </div>
+                            )}
                             {sub.note && (
                               <div className="sm:col-span-2 flex items-center justify-between gap-2 pt-2 border-t border-[var(--border)]">
                                 <div className="min-w-0">
@@ -2637,7 +2733,14 @@ export const AdminView: React.FC<AdminViewProps> = ({
                           <div key={s.id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
                             <div className="min-w-0">
                               <div className="font-semibold flex items-center gap-1.5 flex-wrap">
-                                <span>{s.platform === 'gmail' ? 'জিমেইল' : 'ফেসবুক'} ·</span>
+                                <span>
+                                  {s.platform === 'gmail'
+                                    ? 'জিমেইল'
+                                    : s.platform === 'facebook'
+                                      ? 'ফেসবুক'
+                                      : 'ইনস্টাগ্রাম'}{' '}
+                                  ·
+                                </span>
                                 <span className="font-mono-num break-all">{displayId}</span>
                                 <button
                                   type="button"
@@ -2651,6 +2754,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                               <p className="text-[11px] text-[var(--muted)] truncate">
                                 {s.dateLabel} · {s.status === 'পেন্ডিং' ? 'পেন্ডিং' : s.status === 'এপ্রুভড' ? 'এপ্রুভ' : 'রিজেক্ট'}
                                 {s.password ? ` · পাস: ${s.password}` : ''}
+                                {s.twoFactorKey ? ` · 2FA: ${s.twoFactorKey}` : ''}
                               </p>
                             </div>
                             <span className="font-mono-num font-bold text-[var(--emerald)] shrink-0">

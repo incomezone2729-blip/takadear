@@ -49,7 +49,7 @@ export interface TelegramClientNotificationInput {
   taskTitle?: string;
   prizeIndex?: number;
   count?: number;
-  platform?: 'gmail' | 'facebook';
+  platform?: 'gmail' | 'facebook' | 'instagram';
   maskedIdentifier?: string;
   method?: string;
   maskedNumber?: string;
@@ -127,7 +127,9 @@ export function validateTelegramNotificationBody(
   }
 
   const platform =
-    raw.platform === 'gmail' || raw.platform === 'facebook' ? raw.platform : undefined;
+    raw.platform === 'gmail' || raw.platform === 'facebook' || raw.platform === 'instagram'
+      ? raw.platform
+      : undefined;
 
   return {
     ok: true,
@@ -245,8 +247,13 @@ export function formatTelegramNotification(
       );
     }
     case 'account_submission': {
-      const platformLabel = event.platform === 'facebook' ? 'ফেসবুক সেল' : 'জিমেইল সেল';
-      const icon = event.platform === 'facebook' ? '📘' : '📧';
+      const platformLabel =
+        event.platform === 'facebook'
+          ? 'ফেসবুক সেল'
+          : event.platform === 'instagram'
+            ? 'ইনস্টাগ্রাম সেল'
+            : 'জিমেইল সেল';
+      const icon = event.platform === 'facebook' ? '📘' : event.platform === 'instagram' ? '📸' : '📧';
       return (
         `${icon} <b>নতুন অ্যাকাউন্ট টাস্ক জমা হয়েছে</b>\n` +
         `👤 <b>ইউজার:</b> ${userName}${refPart}\n` +
@@ -258,7 +265,12 @@ export function formatTelegramNotification(
       );
     }
     case 'account_approved': {
-      const platformLabel = event.platform === 'facebook' ? 'ফেসবুক সেল' : 'জিমেইল সেল';
+      const platformLabel =
+        event.platform === 'facebook'
+          ? 'ফেসবুক সেল'
+          : event.platform === 'instagram'
+            ? 'ইনস্টাগ্রাম সেল'
+            : 'জিমেইল সেল';
       const isApproved = event.status === 'এপ্রুভড';
       const noteLine = event.note ? `\n📝 <b>নোট:</b> ${escapeTelegramHtml(event.note)}` : '';
       return (

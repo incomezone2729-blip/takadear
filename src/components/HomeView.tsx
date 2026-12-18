@@ -6,15 +6,19 @@ import {
   Landmark,
   Mail,
   MessageCircle,
+  Tv,
   Users,
 } from 'lucide-react';
 import { FacebookLogo } from './FacebookLogo';
+import { InstagramLogo } from './InstagramLogo';
 import type { TransactionRecord, UserAccount } from '../services/firestoreService';
 import {
+  AD_REWARD_BDT,
   DEFAULT_ACCOUNT_SELL_SETTINGS,
   fmtAmount,
   fmtBnReward,
   getActiveStreakDisplay,
+  MAX_DAILY_ADS,
   normalizeDailyCounters,
   STREAK_BONUS,
   toBn,
@@ -30,6 +34,8 @@ export type NavPage =
   | 'profile'
   | 'gmail-task'
   | 'facebook-task'
+  | 'instagram-task'
+  | 'ads-earn'
   | 'support';
 
 interface HomeViewProps {
@@ -153,11 +159,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
       {/* Quick Actions */}
       <section aria-label="দ্রুত কাজ" className="space-y-3">
         <h2 className="text-base font-bold">দ্রুত কাজ</h2>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
           <button
             type="button"
             onClick={() => onNavigate('gmail-task')}
-            className="min-h-[90px] rounded-2xl bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--primary)] p-3.5 flex flex-col items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            className="min-h-[96px] rounded-2xl bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--primary)] p-3.5 flex flex-col items-center justify-center gap-1.5 transition-colors cursor-pointer"
           >
             <Mail className="w-6 h-6 text-rose-400" />
             <span className="text-xs font-semibold">জিমেইল কাজ</span>
@@ -172,7 +178,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           <button
             type="button"
             onClick={() => onNavigate('facebook-task')}
-            className="min-h-[90px] rounded-2xl bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--primary)] p-3.5 flex flex-col items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            className="min-h-[96px] rounded-2xl bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--primary)] p-3.5 flex flex-col items-center justify-center gap-1.5 transition-colors cursor-pointer"
           >
             <FacebookLogo className="w-7 h-7" />
             <span className="text-xs font-semibold">ফেসবুক কাজ</span>
@@ -186,8 +192,34 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => onNavigate('instagram-task')}
+            className="min-h-[96px] rounded-2xl bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--primary)] p-3.5 flex flex-col items-center justify-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <InstagramLogo className="w-7 h-7" />
+            <span className="text-xs font-semibold">ইনস্টাগ্রাম কাজ</span>
+            <span
+              className={`text-[11px] font-bold font-mono-num ${
+                sellSettings.instagramEnabled ? 'text-[var(--emerald)]' : 'text-[var(--muted)]'
+              }`}
+            >
+              {sellSettings.instagramEnabled ? `+৳${toBn(sellSettings.instagramPrice)}` : 'শীঘ্রই আসছে'}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('ads-earn')}
+            className="min-h-[96px] rounded-2xl bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--primary)] p-3.5 flex flex-col items-center justify-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <Tv className="w-6 h-6 text-[var(--primary)]" />
+            <span className="text-xs font-semibold">Ads Earn</span>
+            <span className="text-[11px] font-bold font-mono-num text-[var(--emerald)]">
+              +৳{fmtAmount(AD_REWARD_BDT)} · {toBn(normalized.dailyAds)}/{toBn(MAX_DAILY_ADS)}
+            </span>
+          </button>
+          <button
+            type="button"
             onClick={() => onNavigate('wallet')}
-            className="min-h-[90px] rounded-2xl bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--primary)] p-3.5 flex flex-col items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            className="min-h-[96px] rounded-2xl bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--primary)] p-3.5 flex flex-col items-center justify-center gap-1.5 transition-colors cursor-pointer"
           >
             <Landmark className="w-6 h-6 text-[var(--emerald)]" />
             <span className="text-xs font-semibold">টাকা উত্তোলন</span>
@@ -195,7 +227,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           <button
             type="button"
             onClick={() => onNavigate('profile')}
-            className="min-h-[90px] rounded-2xl bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--primary)] p-3.5 flex flex-col items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            className="min-h-[96px] rounded-2xl bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--primary)] p-3.5 flex flex-col items-center justify-center gap-1.5 transition-colors cursor-pointer"
           >
             <Users className="w-6 h-6 text-[var(--gold)]" />
             <span className="text-xs font-semibold">রেফার ও বোনাস</span>

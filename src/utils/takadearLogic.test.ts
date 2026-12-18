@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  AD_REWARD_BDT,
+  AD_WATCH_SECONDS,
   addMoney,
   analyzeLegacyUserAccount,
   buildPasswordResetUrl,
@@ -53,6 +55,7 @@ import {
   maskAccountIdentifier,
   maskEmail,
   maskPhoneNumber,
+  MAX_DAILY_ADS,
   mergeDistinctLoginIp,
   MIN_WITHDRAW_REFERRALS,
   normalizeDailyCounters,
@@ -88,7 +91,9 @@ import {
 import {
   decryptSensitiveData,
   encryptSensitiveData,
+  issueAdWatchSessionToken,
   signTransactionPayload,
+  verifyAdWatchSessionToken,
   verifyTransactionSignature,
 } from '../server/crypto';
 import {
@@ -407,6 +412,10 @@ test('Gmail and Facebook sell validation, masking, and submission filtering', ()
       facebookPrice: 25,
       facebookPassword: 'Fb@123',
       facebookNote: 'note',
+      instagramEnabled: true,
+      instagramPrice: 30,
+      instagramPassword: 'Ig@123',
+      instagramNote: 'note',
     }),
     null
   );
@@ -420,6 +429,10 @@ test('Gmail and Facebook sell validation, masking, and submission filtering', ()
       facebookPrice: 25,
       facebookPassword: '',
       facebookNote: '',
+      instagramEnabled: true,
+      instagramPrice: 30,
+      instagramPassword: 'Ig@123',
+      instagramNote: '',
     }),
     null
   );
@@ -980,6 +993,119 @@ test('Hybrid Telegram Mini App detection, actor UID resolution, and bot vs brows
     /https:\/\/takadear\.onrender\.com\/register\?ref=TKD9900/
   );
 });
+
+test('Instagram account sell validation, settings, masking, and 15s Ads Earn verification', () => {
+  assert.equal(AD_REWARD_BDT, 0.2);
+  assert.equal(AD_WATCH_SECONDS, 15);
+  assert.equal(MAX_DAILY_ADS, 20);
+
+  // Instagram submission validation requires username (no spaces), password, and 2FA key (>= 4 chars)
+  assert.equal(
+    validateAccountSubmissionInput('instagram', '@insta_user_01', 'IgPass@123', 'ABCD-EFGH-1234'),
+    null
+  );
+  assert.notEqual(
+    validateAccountSubmissionInput('instagram', 'bad user', 'IgPass@123', 'ABCD-EFGH-1234'),
+    null
+  );
+  assert.notEqual(
+    validateAccountSubmissionInput('instagram', '@insta_user_01', 'IgPass@123', '12'),
+    null
+  );
+  assert.notEqual(
+    validateAccountSubmissionInput('instagram', '@insta_user_01', 'IgPass@123'),
+    null
+  );
+
+  // Masking Instagram handle
+  assert.equal(maskAccountIdentifier('@insta_user'), '@in***er');
+
+  // Task sell settings validation with Instagram fields
+  assert.equal(
+    validateTaskSellSettings({
+      gmailEnabled: true,
+      gmailPrice: 15,
+      gmailPassword: 'Pass@123',
+      gmailNote: 'note',
+      facebookEnabled: true,
+      facebookPrice: 25,
+      facebookPassword: 'Fb@123',
+      facebookNote: 'note',
+      instagramEnabled: true,
+      instagramPrice: 30,
+      instagramPassword: 'Ig@123',
+      instagramNote: '2FA key din',
+    }),
+    null
+  );
+  assert.notEqual(
+    validateTaskSellSettings({
+      gmailEnabled: true,
+      gmailPrice: 15,
+      gmailPassword: 'Pass@123',
+      gmailNote: 'note',
+      facebookEnabled: true,
+      facebookPrice: 25,
+      facebookPassword: 'Fb@123',
+      facebookNote: 'note',
+      instagramEnabled: true,
+      instagramPrice: 0,
+      instagramPassword: 'Ig@123',
+      instagramNote: '',
+    }),
+    null
+  );
+  assert.notEqual(
+    validateTaskSellSettings({
+      gmailEnabled: true,
+      gmailPrice: 15,
+      gmailPassword: 'Pass@123',
+      gmailNote: 'note',
+      facebookEnabled: true,
+      facebookPrice: 25,
+      facebookPassword: 'Fb@123',
+      facebookNote: 'note',
+      instagramEnabled: true,
+      instagramPrice: 30,
+      instagramPassword: 'x'.repeat(121),
+      instagramNote: '',
+    }),
+    null
+  );
+
+  // Ad watch 15s session token issuance, premature rejection, valid acceptance, and replay protection
+  const baseMs = 1_750_000_000_000;
+  const session = issueAdWatchSessionToken('tg_9988776601', AD_WATCH_SECONDS, baseMs);
+  assert.equal(session.minSeconds, 15);
+
+  const tooEarly = verifyAdWatchSessionToken(
+    session.sessionToken,
+    'tg_9988776601',
+    AD_WATCH_SECONDS,
+    baseMs + 10_000,
+    { consume: false }
+  );
+  assert.equal(tooEarly.ok, false);
+
+  const validClaim = verifyAdWatchSessionToken(
+    session.sessionToken,
+    'tg_9988776601',
+    AD_WATCH_SECONDS,
+    baseMs + 15_200,
+    { consume: true }
+  );
+  assert.equal(validClaim.ok, true);
+
+  const replay = verifyAdWatchSessionToken(
+    session.sessionToken,
+    'tg_9988776601',
+    AD_WATCH_SECONDS,
+    baseMs + 16_000,
+    { consume: true }
+  );
+  assert.equal(replay.ok, false);
+});
+
 
 
 
